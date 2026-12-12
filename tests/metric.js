@@ -221,10 +221,10 @@ check('容差 0 且不羽化时：原色本身全选，色差 0.01 以外不选'
 // ---------- 5. 亮度上限（Y_cut）：对原图的预处理，去掉「只有颜色、没有墨」的渗色 ----------
 console.log('--- 亮度上限（Y_cut）：JPEG 色度渗色 → 预处理原图 ---');
 {
-  // 场景取自 Curie 的红墨字改色 + 三张真实扫描图实测：
-  // 渗色像素亮度中位 232~234、色度中位 16~17；真墨亮度 73~83、色度 43~52；格线 (231,228,228) 色度 3.6
-  const ink = [190, 25, 25], bleed = [255, 226, 222], edge = [210, 80, 80], paper = [250, 246, 240];
-  const grid = [231, 228, 228], black = [30, 30, 30], faint = [252, 238, 238];   // faint：亮度过了上限但色度不足 8
+  // 场景取自 Curie 的红墨字改色 + 三张真实扫描图实测（色度一律是 YCbCr 的 hypot(Cb,Cr)）：
+  // 渗色像素亮度中位 232~234、色度中位 11~12（p10≈6）；格线色度中位 1.4~3.6；纸色度中位 1.4
+  const ink = [190, 25, 25], bleed = [250, 230, 226], edge = [210, 80, 80], paper = [251, 249, 245];
+  const grid = [234, 231, 227], black = [30, 30, 30], faint = [251, 246, 244];   // faint：亮度过了上限但色度不足 4
   const rows = [ink, bleed, edge, paper, grid, black, faint];
   const src = new Uint8ClampedArray(rows.length * 4);
   rows.forEach((c, i) => { src[i * 4] = c[0]; src[i * 4 + 1] = c[1]; src[i * 4 + 2] = c[2]; src[i * 4 + 3] = 255; });
@@ -248,26 +248,28 @@ console.log('--- 亮度上限（Y_cut）：JPEG 色度渗色 → 预处理原图
   check('渗色像素：去色后亮度不变（误差 ≤ 1 级）', Math.abs(luma(cut, 1) - luma(src, 1)) <= 1,
     luma(src, 1).toFixed(1) + ' → ' + luma(cut, 1).toFixed(1));
   check('真墨 / 淡墨边缘 / 纸 / 黑字：亮度低于上限，逐字节不动', [0, 2, 3, 5].every(i => same(src, cut, i)));
-  check('格线：亮度过了上限但色度 3.6（< 8）算无彩 → 逐字节不动', same(src, cut, 4), '色度 ' + chroma(src, 4).toFixed(1));
-  check('色度不足 8 的淡粉同样不动', same(src, cut, 6), '亮度 ' + luma(src, 6).toFixed(1) + ' 色度 ' + chroma(src, 6).toFixed(1));
+  check('格线：亮度过了上限但色度 3.2（< 4）算无彩 → 逐字节不动', same(src, cut, 4), '色度 ' + chroma(src, 4).toFixed(1));
+  check('色度不足 4 的淡粉同样不动', same(src, cut, 6), '亮度 ' + luma(src, 6).toFixed(1) + ' 色度 ' + chroma(src, 6).toFixed(1));
 
-  // 强度曲线：亮度到上限 → 1（上限以下 2 级开始渐强），再按色度 8→16 线性放大
+  // 强度曲线：亮度到上限 → 1（上限以下 2 级开始渐强），再按色度 4→6 线性放大
+  // （门槛按真实渗色在 YCbCr 尺上的分布定：中位 11~12、p10≈6；v0.3.0 误用另一把尺的实测值定了 8→16，
+  //   真实渗色只有三成被完全去色，其余只是变闷——看着像「原图亮度变了」而不是灰色斑块）
   const S = K.ycutStrength;
   check('强度：255 关闭；上限以下 2 级开始、到上限满额；单调不减',
     S(200, 30, 255) === 0 && S(187.9, 30, 190) === 0 && S(189, 30, 190) === 0.5 && S(190, 30, 190) === 1 && S(250, 30, 190) === 1 &&
     S(188, 30, 190) <= S(188.5, 30, 190) && S(188.5, 30, 190) <= S(189, 30, 190),
     '187.9→' + S(187.9, 30, 190) + ' 189→' + S(189, 30, 190) + ' 190→' + S(190, 30, 190));
-  check('强度：色度 ≤ 8 为 0，12 为一半，≥ 16 满额', S(200, 8, 190) === 0 && S(200, 4, 190) === 0 && S(200, 12, 190) === 0.5 && S(200, 16, 190) === 1 && S(200, 60, 190) === 1);
+  check('强度：色度 ≤ 4 为 0，5 为一半，≥ 6 满额（真实渗色中位 11~12 → 满额）', S(200, 4, 190) === 0 && S(200, 3, 190) === 0 && S(200, 5, 190) === 0.5 && S(200, 6, 190) === 1 && S(200, 12, 190) === 1);
 
   // 半去色的像素：色度减半、亮度不变
   const half = new Uint8ClampedArray(src.length);
   K.ycutPass(src, half, 0, rows.length, 190);
-  const mid = [255, 235, 230];   // 亮度 240.3、色度约 12（8 与 16 的中点）
+  const mid = [252, 243, 241];   // 亮度 245.4、色度约 5.3（4 与 6 之间）
   const one = new Uint8ClampedArray([mid[0], mid[1], mid[2], 255]), oneOut = new Uint8ClampedArray(4);
   K.ycutPass(one, oneOut, 0, 1, 190);
-  const cIn = chroma(one, 0), cWant = cIn * (1 - (cIn - 8) / 8);   // 强度 = (色度 − 8) / 8
+  const cIn = chroma(one, 0), cWant = cIn * (1 - (cIn - 4) / 2);   // 强度 = (色度 − 4) / 2
   console.log('  色度 ' + cIn.toFixed(1) + ' 的像素 ' + mid + ' → ' + Array.from(oneOut) + '，色度 ' + chroma(oneOut, 0).toFixed(1));
-  check('色度处于 8~16 中段的像素被按比例去掉一部分颜色（色度 12 → 约一半）', Math.abs(cIn - 12) < 1 && Math.abs(chroma(oneOut, 0) - cWant) <= 1.2 &&
+  check('色度处于 4~6 之间的像素被按比例去掉一部分颜色（色度 5.3 → 约三成半留下）', Math.abs(cIn - 5.3) < 0.6 && Math.abs(chroma(oneOut, 0) - cWant) <= 1.2 &&
     Math.abs(luma(oneOut, 0) - luma(one, 0)) <= 1, chroma(one, 0).toFixed(1) + ' → ' + chroma(oneOut, 0).toFixed(1) + ' 期望 ' + cWant.toFixed(1));
 
   // 分块与整图一致；块外字节不许动；就地处理结果相同

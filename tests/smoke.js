@@ -355,8 +355,8 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
   const inkOrig = await cpx(inkPt[0], inkPt[1]), haloOrig = await cpx(haloPt[0], haloPt[1]);
   const printOrig = await cpx(printPt[0], printPt[1]), gridOrig = await cpx(gridPt[0], gridPt[1]);
   check('夹具：渗色带亮度≈纸（>225）且带红色度（真实扫描图的中位水平），印刷黑字与近无彩的浅灰格线各有其色',
-    haloOrig[0] > 240 && Yof(haloOrig) > 225 && haloOrig[0] - haloOrig[2] > 25 && printOrig[0] < 40 &&
-    Yof(gridOrig) < Yof([250, 246, 240]) - 12 && gridOrig[0] - gridOrig[2] < 14,
+    haloOrig[0] > 240 && Yof(haloOrig) > 225 && haloOrig[0] - haloOrig[2] > 18 && printOrig[0] < 40 &&
+    Yof(gridOrig) < Yof([251, 249, 245]) - 14 && gridOrig[0] - gridOrig[2] < 14,
     JSON.stringify([haloOrig, printOrig, gridOrig]));
 
   // ---- 关闭时：渗色带颜色上像墨，容差 45 下连它一起替换（色雾）----
