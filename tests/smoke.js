@@ -9,7 +9,8 @@ const fs = require('fs');
 const HERE = __dirname;
 const FIX = path.join(HERE, 'fixtures');
 const TMP = path.join(HERE, 'tmp');
-const PAGE = 'file://' + path.join(HERE, '..', 'colorfil.html');
+// CF_PAGE 可指向别处的副本（如并入 Tookies 后的 apk/assets/colorfil.html），回归同一套断言
+const PAGE = process.env.CF_PAGE || 'file://' + path.join(HERE, '..', 'colorfil.html');
 const DEFAULT_TARGET = [33, 150, 243];   // #2196F3
 
 fs.mkdirSync(TMP, { recursive: true });

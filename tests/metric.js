@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const html = fs.readFileSync(path.join(__dirname, '..', 'colorfil.html'), 'utf8');
+const html = fs.readFileSync(process.env.CF_HTML || path.join(__dirname, '..', 'colorfil.html'), 'utf8');   // CF_HTML：指向别处的副本（如并入 Tookies 后）
 const begin = html.indexOf('/*== kernels');
 const end = html.indexOf('/* ---------- 小工具 ---------- */');
 if (begin < 0 || end < 0 || end <= begin) throw new Error('没找到核代码段的起止标记');
