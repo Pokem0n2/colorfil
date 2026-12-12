@@ -151,6 +151,22 @@
   #pkPresets { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
   .pre { height: 30px; border: none; border-radius: 6px; cursor: pointer; box-shadow: 0 0 0 1px var(--border); }
 
+  /* ---------- 确认浮层（换图会丢弃没保存的修改；WebView 里 window.confirm 不弹框，自己做一层） ---------- */
+  #confirm {
+    position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 70;
+    display: flex; align-items: center; justify-content: center; padding: 24px;
+    background: rgba(59,52,43,0.28);
+  }
+  .cf-card {
+    width: 100%; max-width: 320px; display: flex; flex-direction: column; gap: 10px;
+    padding: 16px; background: var(--panel); border-radius: 14px;
+    box-shadow: 0 8px 28px rgba(0,0,0,0.18);
+  }
+  .cf-title { font-size: 15px; font-weight: 600; }
+  .cf-text { font-size: 13px; line-height: 1.5; color: var(--muted); }
+  .cf-btns { display: flex; gap: 8px; }
+  .cf-btns .tbtn { flex: 1 1 0; height: 38px; }
+
   /* ---------- 提示与忙碌遮罩 ---------- */
   #toast {
     position: fixed; left: 50%; bottom: 34%; transform: translateX(-50%);
@@ -188,6 +204,7 @@
     Colorfil
   </div>
   <div class="sp"></div>
+  <button class="tbtn" id="btnOpen">换图</button>
   <button class="tbtn" id="btnUndo" disabled>撤销</button>
   <button class="tbtn primary" id="btnSave" disabled>保存</button>
 </header>
@@ -247,13 +264,21 @@
 
 <div id="toast"></div>
 <div id="busy" hidden><div class="box" id="busyMsg">正在处理…</div></div>
+<div id="confirm" hidden>
+  <div class="cf-card">
+    <div class="cf-title">换成别的图片？</div>
+    <div class="cf-text">当前的修改还没保存，换图后会丢弃。</div>
+    <div class="cf-btns"><button class="tbtn" id="cfCancel">取消</button><button class="tbtn primary" id="cfOk">换图</button></div>
+  </div>
+</div>
 <input type="file" id="file" accept="image/*" hidden>
 
 <script>
 "use strict";
-/* Colorfil v0.3.2 — 取色替换（离线单文件）
+/* Colorfil v0.3.3 — 取色替换（离线单文件）
    流程：吸管取样 → 按「色差」圈出选区（容差 / 羽化）→ 把选区里的颜色换成目标色，
    保留原有明暗与纹理 → 可多步「应用」叠加 → 导出 PNG。
+   选错了图随时点顶栏「换图」（有已应用但没保存的修改时先确认）。
    颜色空间：选区与替换都在 YCbCr（BT.601）里做，亮度 Y 与色度 (Cb, Cr) 分离，
    替换时把色度向量转到目标色相并缩放、亮度按映射对齐目标明度，阴影高光自然保留。
    显示用缩小的预览图实时算，「应用 / 保存」时再对全分辨率原图跑同一套算法。
@@ -552,6 +577,8 @@
     view: { s: 1, tx: 0, ty: 0 }, fit: true,
     ops: [],          // 已应用的步骤：{samples, target, tol, feather, light} 或 {reset: true}
     snapshots: [],    // 每一步之前的全分辨率画面（PNG blob 的 Promise），撤销用
+    savedMark: 0,     // 上次保存成功时已应用的步数：与现在的步数不同 = 有已应用但没保存的修改
+    dropFile: null,   // 桌面端拖拽进来的文件在等确认
     loading: false,   // 新图载入中（文件名 / 尺寸已换成新图，S.work 还是上一张的结果）
     srcDirty: false,  // 亮度上限改过、全分辨率结果还没重算
     baseDirty: true   // 预览基图需要重建
@@ -567,10 +594,11 @@
   var rTol = $('rTol'), vTol = $('vTol'), rFeather = $('rFeather'), vFeather = $('vFeather');
   var rLight = $('rLight'), vLight = $('vLight');
   var rYcut = $('rYcut'), vYcut = $('vYcut');
-  var btnApply = $('btnApply'), btnReset = $('btnReset'), btnUndo = $('btnUndo'), btnSave = $('btnSave');
+  var btnApply = $('btnApply'), btnReset = $('btnReset'), btnUndo = $('btnUndo'), btnSave = $('btnSave'), btnOpen = $('btnOpen');
   var picker = $('picker'), pkTitle = $('pkTitle'), pkDone = $('pkDone'), svCv = $('svCv'), hueCv = $('hueCv');
   var pkHex = $('pkHex'), pkSw = $('pkSw'), pkPresets = $('pkPresets');
   var toastEl = $('toast'), busyEl = $('busy'), busyMsg = $('busyMsg');
+  var confirmEl = $('confirm'), cfOk = $('cfOk'), cfCancel = $('cfCancel');
   var dctx = cv.getContext('2d', { willReadFrequently: true });
   var SW = 0, SH = 0;
   var LOUPE = 116, GRID = 11, CELL = LOUPE / GRID;
@@ -650,6 +678,7 @@
       // 换图 = 回到初始状态（亮度上限沿用：它是原图的预处理参数）
       S.sample = null; S.extras = []; S.samples = [];
       S.ops = []; S.snapshots = []; S.maskView = false; S.addMode = false;
+      S.savedMark = 0; S.dropFile = null; confirmEl.hidden = true;
       S.srcDirty = false; S.baseDirty = true;
       btnMask.classList.remove('on'); btnAdd.classList.remove('on');
       empty.hidden = true; panel.hidden = true;   // 面板等首帧画面就绪再显示（文件名和尺寸不再显示在画面上）
@@ -1225,6 +1254,7 @@
       var name = exportName();
       if (window.Android && Android.beginImage) {
         await sendToAndroid(blob, name);
+        S.savedMark = S.ops.length;   // 这份结果已经落盘：之后换图不用再确认
         toast('已保存 ' + name);
       } else {
         var url = URL.createObjectURL(blob);
@@ -1233,6 +1263,7 @@
         document.body.appendChild(a);
         a.click();
         a.remove();
+        S.savedMark = S.ops.length;
         setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
         toast('已导出 ' + name);
       }
@@ -1384,6 +1415,7 @@
     var loaded = !!S.work && !S.loading;
     btnUndo.disabled = !loaded || !S.ops.length || S.busy;
     btnSave.disabled = !loaded || S.busy;
+    btnOpen.disabled = S.busy || S.loading;   // 空状态也能点：等同「选择图片」
     btnReset.disabled = !loaded || S.busy || (!countSteps() && !S.sample);   // 没烘焙过也没取样 = 没东西可重置
     btnCompare.disabled = !loaded;
     btnFit.disabled = !loaded;
@@ -1432,10 +1464,30 @@
   }
 
   /* ---------- 事件绑定 ---------- */
+  // 换图：有已应用但没保存的修改时先确认，否则直接打开选图
+  function unsaved() { return !!S.work && S.ops.length !== S.savedMark; }
+  function requestOpen() {
+    if (S.busy || S.loading) return;
+    if (unsaved()) confirmEl.hidden = false;
+    else fileInput.click();
+  }
   pickBtn.addEventListener('click', function () { fileInput.click(); });
+  btnOpen.addEventListener('click', requestOpen);
+  cfCancel.addEventListener('click', function () { confirmEl.hidden = true; S.dropFile = null; });
+  cfOk.addEventListener('click', function () {
+    confirmEl.hidden = true;
+    var f = S.dropFile; S.dropFile = null;
+    if (f) loadFile(f); else fileInput.click();   // 仍然在用户手势里，选图器能直接弹出
+  });
+  confirmEl.addEventListener('click', function (e) { if (e.target === confirmEl) { confirmEl.hidden = true; S.dropFile = null; } });   // 点遮罩 = 取消
   fileInput.addEventListener('change', function () { loadFile(fileInput.files[0]); fileInput.value = ''; });
   document.addEventListener('dragover', function (e) { e.preventDefault(); });
-  document.addEventListener('drop', function (e) { e.preventDefault(); if (e.dataTransfer.files.length) loadFile(e.dataTransfer.files[0]); });
+  document.addEventListener('drop', function (e) {
+    e.preventDefault();
+    if (!e.dataTransfer.files.length || S.busy || S.loading) return;
+    if (unsaved()) { S.dropFile = e.dataTransfer.files[0]; confirmEl.hidden = false; }
+    else loadFile(e.dataTransfer.files[0]);
+  });
   document.addEventListener('contextmenu', function (e) { e.preventDefault(); });   // 长按别弹系统菜单
 
   segMode.addEventListener('click', function (e) {
@@ -1471,6 +1523,7 @@
   /* ---------- 供原生壳 / 测试调用的入口 ---------- */
   // 系统返回手势：浮层开着先收浮层，否则交给系统退出
   window.__colorfilBack = function () {
+    if (!confirmEl.hidden) { confirmEl.hidden = true; S.dropFile = null; return true; }
     if (!pk.open) return false;
     closePicker();
     return true;
@@ -1484,7 +1537,8 @@
         tol: S.tol, feather: S.feather, light: S.light, yCut: S.yCut, steps: countSteps(), selCount: S.selCount,
         historyLen: S.ops.length, srcDirty: S.srcDirty, whiteY: S.whiteY,
         maskView: S.maskView, mode: S.mode, addMode: S.addMode,
-        busy: S.busy, view: { s: S.view.s, tx: S.view.tx, ty: S.view.ty }, stage: { w: SW, h: SH }
+        busy: S.busy, unsaved: unsaved(), confirmOpen: !confirmEl.hidden,
+        view: { s: S.view.s, tx: S.view.tx, ty: S.view.ty }, stage: { w: SW, h: SH }
       };
     },
     toStage: function (sx, sy) {   // 源图像素中心 → 画布区 CSS 坐标

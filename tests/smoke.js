@@ -110,6 +110,13 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
   await page.goto(PAGE);
   await page.waitForFunction(() => !!window.__cf);
   check('空状态：选择图片按钮可见、参数面板隐藏', await page.locator('#pickBtn').isVisible() && await page.locator('#panel').isHidden());
+  const headerFits = () => page.evaluate(() => {
+    const vw = document.documentElement.clientWidth, r = id => document.getElementById(id).getBoundingClientRect();
+    const brand = document.querySelector('#bar .brand').getBoundingClientRect(), bs = ['btnOpen', 'btnUndo', 'btnSave'].map(r);
+    return { vw, inside: bs.every(b => b.width > 0 && b.left >= -0.5 && b.right <= vw + 0.5),
+      noOverlap: brand.right <= bs[0].left + 0.5 && bs[0].right <= bs[1].left + 0.5 && bs[1].right <= bs[2].left + 0.5,
+      texts: ['btnOpen', 'btnUndo', 'btnSave'].map(id => document.getElementById(id).textContent).join('/') };
+  });
   check('空状态：保存 / 应用不可点', await page.locator('#btnSave').isDisabled() && await page.locator('#btnApply').isDisabled());
   const cornerId = () => page.evaluate(() => { const r = document.getElementById('stage').getBoundingClientRect(); return document.elementFromPoint(r.x + 20, r.y + 20).id; });
   check('空状态：放大镜不显示，画布区左上角没有残留的黑色圆和色值条', await page.locator('#loupe').isHidden() && (await cornerId()) === 'empty',
@@ -130,6 +137,8 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
     Math.abs((cvBox.x - stBox.x) - (stBox.width - cvBox.width) / 2) <= 1 &&
     Math.abs((cvBox.y - stBox.y) - (stBox.height - cvBox.height) / 2) <= 1,
     'cv ' + Math.round(cvBox.width) + '×' + Math.round(cvBox.height) + ' in stage ' + Math.round(stBox.width) + '×' + Math.round(stBox.height));
+  const hf0 = await headerFits();
+  check('顶栏：换图 / 撤销 / 保存 三个按钮完整可见，与品牌名和彼此不重叠', hf0.inside && hf0.noOverlap && hf0.texts === '换图/撤销/保存' && await page.locator('#btnOpen').isEnabled(), JSON.stringify(hf0));
   check('载入：尚无样本，应用不可点', s.sample === null && await page.locator('#btnApply').isDisabled());
   check('载入后：没取样也没应用过 → 重置不可点', await page.locator('#btnReset').isDisabled());
   const wa0 = (await page.locator('#btnApply').boundingBox()).width, wr0 = (await page.locator('#btnReset').boundingBox()).width;
@@ -488,6 +497,53 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
   check('透明图：导出 PNG 保留 alpha（圆内不透明红、圆外全透明）', out.w === 200 && out.h === 150 && near(await savedPx(100, 75), [255, 0, 0, 255], 1) && (await savedPx(10, 10))[3] === 0,
     JSON.stringify([await savedPx(100, 75), await savedPx(10, 10)]));
 
+  // ================= 换图：选错了随时换；有已应用但没保存的修改先确认 =================
+  await loadFixture('basic.png');
+  await pickAt(160, 200);
+  await page.click('#btnApply');
+  await page.waitForFunction(() => window.__cf.state().historyLen === 1 && !window.__cf.state().busy, null, { timeout: 30000 });
+  s = await st();
+  check('换图：应用后没保存 → 记为「有没保存的修改」，换图按钮可点', s.unsaved === true && await page.locator('#btnOpen').isEnabled());
+  await page.click('#btnOpen');
+  check('换图：有没保存的修改 → 先弹确认层，图没换',
+    await page.locator('#confirm').isVisible() && (await st()).name === 'basic.png' && (await page.locator('#confirm .cf-text').textContent()).indexOf('还没保存') >= 0);
+  const cfBox = await page.locator('#confirm .cf-card').boundingBox();
+  check('换图：确认卡片完整落在屏幕内', cfBox.x >= 0 && cfBox.x + cfBox.width <= 390.5 && cfBox.y >= 0 && cfBox.y + cfBox.height <= 844.5,
+    'card ' + Math.round(cfBox.width) + '×' + Math.round(cfBox.height) + ' @' + Math.round(cfBox.x) + ',' + Math.round(cfBox.y));
+  await page.screenshot({ path: path.join(TMP, 'shot-confirm.png') });
+  await page.click('#cfCancel');
+  check('换图：点「取消」→ 收起确认，图和修改都还在', await page.locator('#confirm').isHidden() && (await st()).name === 'basic.png' && (await st()).historyLen === 1);
+  await page.click('#btnOpen');
+  check('返回手势：确认层开着 → 收起并返回 true', await page.locator('#confirm').isVisible() && (await page.evaluate(() => window.__colorfilBack())) === true && await page.locator('#confirm').isHidden());
+  check('返回手势：确认层关着 → 返回 false（交给系统）', (await page.evaluate(() => window.__colorfilBack())) === false);
+  await page.click('#btnOpen');
+  check('换图：有没保存的修改时再点「换图」仍先确认', await page.locator('#confirm').isVisible());
+  let fc = null;
+  [fc] = await Promise.all([page.waitForEvent('filechooser'), page.locator('#cfOk').click()]);   // 点了确认才弹选图器
+  await fc.setFiles(path.join(FIX, 'ink.png'));
+  await page.waitForFunction(() => { const t = window.__cf.state(); return t.loaded && t.name === 'ink.png' && !t.busy; }, null, { timeout: 30000 });
+  s = await st();
+  check('换图：点「换图」确认 → 打开系统选图 → 新图载入，回到初始状态（步骤清空、无未保存修改）',
+    s.name === 'ink.png' && s.w === 400 && s.historyLen === 0 && s.sample === null && s.unsaved === false && await page.locator('#confirm').isHidden(), JSON.stringify([s.name, s.w, s.historyLen]));
+  [fc] = await Promise.all([page.waitForEvent('filechooser'), page.click('#btnOpen')]);
+  check('换图：没有未保存的修改 → 不弹确认，直接打开选图', await page.locator('#confirm').isHidden());
+  await fc.setFiles(path.join(FIX, 'alpha.png'));
+  await page.waitForFunction(() => { const t = window.__cf.state(); return t.loaded && t.name === 'alpha.png' && !t.busy; }, null, { timeout: 30000 });
+  check('换图：连着换第二张也正常', (await st()).name === 'alpha.png' && (await st()).w === 200);
+  await pickAt(100, 75);
+  await page.click('#btnApply');
+  await page.waitForFunction(() => window.__cf.state().historyLen === 1 && !window.__cf.state().busy, null, { timeout: 30000 });
+  await page.click('#btnSave');
+  await page.waitForFunction(() => window.__saved.done, null, { timeout: 30000 });
+  await idle();
+  s = await st();
+  check('保存成功之后：不再算「没保存的修改」（步骤还在）', s.unsaved === false && s.historyLen === 1);
+  [fc] = await Promise.all([page.waitForEvent('filechooser'), page.click('#btnOpen')]);
+  await fc.setFiles([]);
+  await page.waitForTimeout(250);
+  s = await st();
+  check('保存后换图不再确认；在系统选图里取消（不选文件）→ 原图和修改都还在', await page.locator('#confirm').isHidden() && s.name === 'alpha.png' && s.historyLen === 1);
+
   // ================= 超大图：等比缩小到上限内 =================
   const tBig = Date.now();
   await loadFixture('big.jpg');
@@ -568,6 +624,8 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
     toolRects.map(r => r.id + '@' + Math.round(r.x) + ',' + Math.round(r.y) + ' ' + Math.round(r.width) + '×' + Math.round(r.height)).join('  '));
   await page.click('#btnFit');   // 被裁掉时点不到
   check('横屏：「适应」可点', true);
+  const hfL = await headerFits();
+  check('横屏：顶栏换图 / 撤销 / 保存 完整可见、不重叠', hfL.inside && hfL.noOverlap, JSON.stringify(hfL));
   await page.screenshot({ path: path.join(TMP, 'shot-landscape.png') });
   const dstBox2 = await page.locator('#boxDst').boundingBox();
   await page.mouse.click(dstBox2.x + 15, dstBox2.y + dstBox2.height / 2);
@@ -590,6 +648,8 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
   });
   check('小屏竖屏：参数面板在底部且不出屏', sp.panel.bottom <= sp.vh + 0.5 && sp.panel.x === 0 && Math.abs(sp.panel.width - sp.vw) <= 0.5 && sp.panel.y >= 44, 'panel y=' + sp.panel.y.toFixed(1) + ' h=' + sp.panel.height.toFixed(1));
   check('小屏竖屏：工具行同一行、适应按钮贴面板右缘且不出屏', sp.tools.right <= sp.panel.right - 8 + 0.5 && sp.tools.right >= sp.panel.right - 12 && Math.abs(sp.tools.y - sp.panel.y - 8) <= 6 && sp.sw <= sp.vw, 'fit.right=' + sp.tools.right.toFixed(1) + ' panel.right=' + sp.panel.right.toFixed(1));
+  const hfS = await headerFits();
+  check('小屏竖屏（360 宽）：顶栏换图 / 撤销 / 保存 完整可见、不重叠', hfS.inside && hfS.noOverlap, JSON.stringify(hfS));
   check('小屏竖屏：画布区高度 ≥ 320px', sp.stage.height >= 320, 'stage h=' + sp.stage.height.toFixed(1));
   await page.screenshot({ path: path.join(TMP, 'shot-small.png') });
 
@@ -599,6 +659,11 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
   s = await st();
   check('刷新后：目标色 / 容差 / 羽化 / 亮度上限恢复（最近一次改动是噪点图上设的 #FF00FF）', s.target === '#ff00ff' && s.tol === 35 && s.feather === 20 && s.yCut === 255, JSON.stringify([s.target, s.tol, s.feather]));
   check('刷新后：回到空状态', s.loaded === false && await page.locator('#pickBtn').isVisible());
+
+  const [fc0] = await Promise.all([page.waitForEvent('filechooser'), page.click('#btnOpen')]);
+  await fc0.setFiles(path.join(FIX, 'alpha.png'));
+  await page.waitForFunction(() => { const t = window.__cf.state(); return t.loaded && t.name === 'alpha.png' && !t.busy; }, null, { timeout: 30000 });
+  check('空状态：顶栏「换图」等同「选择图片」，能直接选图', (await st()).name === 'alpha.png' && await page.locator('#panel').isVisible());
 
   check('全程无 JS 报错', errors.length === 0, errors.join(' | ').slice(0, 400));
 
