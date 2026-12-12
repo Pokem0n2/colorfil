@@ -3,6 +3,7 @@
 #   basic.png  600×400：米色底 + 带明暗渐变的红块 + 纯蓝块（已知答案，断言用）
 #   alpha.png  200×150：透明底 + 绿色圆（验 alpha 保留）
 #   big.jpg   5000×4000：2000 万像素（验超限等比缩小，体积大不入库）
+#   ink.png    400×300 ：红墨条 + 渗色带 + 印刷黑字 + 格线（验亮度上限 Y_cut）
 import os
 from PIL import Image, ImageDraw
 
@@ -41,6 +42,19 @@ for y in range(500):
 big = small.resize((5000, 4000), Image.BILINEAR)
 big.save(os.path.join(OUT, 'big.jpg'), quality=85)
 
+# ---------- ink.png ----------
+# 复刻「红墨字改色」的场景：红墨条四周有一圈「纸的亮度 + 红色度」的渗色带
+# （JPEG 4:2:0 色度下采样的产物），另有印刷黑字条和格线，验「亮度上限」
+ink = Image.new('RGB', (400, 300), (250, 246, 240))            # 纸
+kd = ImageDraw.Draw(ink)
+for y0 in (40, 110, 180):
+    kd.rectangle([34, y0 - 6, 366, y0 + 26], fill=(248, 228, 226))   # 渗色带
+    kd.rectangle([40, y0, 360, y0 + 20], fill=(190, 25, 25))         # 红墨
+kd.rectangle([40, 250, 220, 262], fill=(25, 25, 25))           # 印刷黑字条
+for x in range(0, 400, 50):
+    kd.line([(x, 0), (x, 299)], fill=(205, 196, 178))          # 格线
+ink.save(os.path.join(OUT, 'ink.png'), optimize=True)
+
 # ---------- noisy.jpg ----------
 # 带随机噪点的 300 万像素图：PNG 压不动，专门压「导出分块」路径（平滑图只导出 1 块）
 import random
@@ -54,6 +68,6 @@ for y in range(1500):
         np_[x, y] = (max(0, min(255, base[0] + n_)), max(0, min(255, base[1] + n_)), max(0, min(255, base[2] + n_)))
 noisy.save(os.path.join(OUT, 'noisy.jpg'), quality=92)
 
-for n in ('basic.png', 'alpha.png', 'big.jpg', 'noisy.jpg'):
+for n in ('basic.png', 'alpha.png', 'ink.png', 'big.jpg', 'noisy.jpg'):
     p = os.path.join(OUT, n)
     print(n, os.path.getsize(p), 'bytes', Image.open(p).size, Image.open(p).mode)

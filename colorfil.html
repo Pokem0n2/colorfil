@@ -129,11 +129,11 @@
   .chips { flex: none; display: flex; flex-direction: column; flex-wrap: wrap; gap: 3px; max-height: 30px; }
   .chip { width: 12px; height: 12px; border-radius: 3px; box-shadow: 0 0 0 1px var(--border); }
   .sl { display: flex; align-items: center; gap: 8px; min-width: 0; }
-  .sl > span:first-child { flex: none; width: 28px; font-size: 12px; color: var(--muted); }
+  .sl > span:first-child { flex: none; width: 48px; font-size: 12px; color: var(--muted); }   /* 容下「亮度上限」四字，四行滑杆左缘对齐 */
   .sl input[type="range"] { flex: 1 1 0; min-width: 0; width: auto; height: 24px; accent-color: var(--accent); }
   .sl .v { flex: none; width: 34px; text-align: right; font: 12px var(--mono); color: var(--text); }
-  #btnApply { flex: 3 1 0; height: 38px; font-size: 14px; }
-  #btnReset { flex: 2 1 0; height: 38px; }
+  #btnApply { flex: 1 1 0; height: 38px; font-size: 14px; }   /* 与重置等宽 */
+  #btnReset { flex: 1 1 0; height: 38px; }
 
   /* ---------- 颜色选择浮层 ---------- */
   #picker {
@@ -237,6 +237,7 @@
     <label class="sl"><span>容差</span><input type="range" id="rTol" min="0" max="100" value="35"><span class="v" id="vTol">35</span></label>
     <label class="sl"><span>羽化</span><input type="range" id="rFeather" min="0" max="100" value="20"><span class="v" id="vFeather">20</span></label>
     <label class="sl"><span>明度</span><input type="range" id="rLight" min="-100" max="100" value="0"><span class="v" id="vLight">0</span></label>
+    <label class="sl"><span>亮度上限</span><input type="range" id="rYcut" min="0" max="255" value="255"><span class="v" id="vYcut">关</span></label>
 
     <div class="row">
       <button class="tbtn primary" id="btnApply" disabled>应用</button>
@@ -259,12 +260,14 @@
 
 <script>
 "use strict";
-/* Colorfil v0.1.0 — 取色替换（离线单文件）
+/* Colorfil v0.2.0 — 取色替换（离线单文件）
    流程：吸管取样 → 按「色差」圈出选区（容差 / 羽化）→ 把选区里的颜色换成目标色，
    保留原有明暗与纹理 → 可多步「应用」叠加 → 导出 PNG。
    颜色空间：选区与替换都在 YCbCr（BT.601）里做，亮度 Y 与色度 (Cb, Cr) 分离，
    替换时把色度向量转到目标色相并缩放、亮度按映射对齐目标明度，阴影高光自然保留。
-   显示用缩小的预览图实时算，「应用 / 保存」时再对全分辨率原图跑同一套算法。 */
+   显示用缩小的预览图实时算，「应用 / 保存」时再对全分辨率原图跑同一套算法。
+   「亮度上限」（Y_cut）：亮度不低于上限的像素即使颜色接近也不入选——JPEG 色度渗色会把
+   笔画周围的纸面染上一点颜色，这些像素「只有颜色、没有墨」，靠亮度把它们挡在选区外。 */
 
 (function () {
   /* ---------- 常量 ---------- */
@@ -281,6 +284,8 @@
   var ACHRO_BOOST = 0.55; // 样本越接近无彩色，色度差 / 亮度差各加这么多（灰与灰只能靠深浅区分）
   var HUE_POW = 0.75;    // 色相项的非线性指数（<1 放大小色相差，肤色与粉色高光分得开）
   var CHROMA_REF = 40;   // 平均色度到此值以上色相项满权重；趋近 0（无彩色）时色相没有意义
+  var ACHRO_PIX = 16;    // 像素色度低于此值算无彩色（黑 / 白 / 灰）
+  var ACHRO_PUSH = 0.35; // 无彩色像素相对有色样本额外推远这么多：没有色相可比，只靠色度差撑不住
   var D_MAX = 0.8;       // 容差 100 对应的色差
   var DEFAULT_TOL = 35;  // 默认容差（实测：红衣服暗部到高光全覆盖，肤色 / 白墙 / 橙色不入选）
   var BASE_D = 0.004;    // 容差 0 也保底选中原色本身（约等于「同色」的容许误差）
@@ -293,12 +298,23 @@
     return out;
   }
 
+  var YCUT_BAND = 8;    // 「亮度上限」的软过渡宽度（亮度级）：上限以下 8 级开始渐弱，免得切出硬锯齿
+  // 亮度上限（Y_cut）：亮度不低于上限的像素视作「只有颜色、没有墨」（JPEG 4:2:0 色度渗色），
+  // 色差被推到常规容差选不中的程度；255 = 关闭
+  function ycutPenalty(pY, yCut) {
+    if (yCut >= 255) return 0;
+    var t = (pY - (yCut - YCUT_BAND)) / YCUT_BAND;
+    if (t <= 0) return 0;
+    if (t >= 1) return D_MAX * 2;
+    return D_MAX * 2 * t * t * (3 - 2 * t);
+  }
+
   // 颜色 → 样本（带 YCbCr 与色度长度）
   function sampleOf(c) {
     var y = yccOf(c.r, c.g, c.b, [0, 0, 0]);
     var cLen = Math.sqrt(y[1] * y[1] + y[2] * y[2]);
     var solid = Math.min(1, cLen / CHROMA_REF);   // 样本自身的「有彩色程度」
-    return { r: c.r, g: c.g, b: c.b, Y: y[0], Cb: y[1], Cr: y[2], c: cLen,
+    return { r: c.r, g: c.g, b: c.b, Y: y[0], Cb: y[1], Cr: y[2], c: cLen, solid: solid,
              wc: W_CHR + (1 - solid) * ACHRO_BOOST, wy: W_LUM + (1 - solid) * ACHRO_BOOST };
   }
 
@@ -310,13 +326,17 @@
     var dh = 0;
     if (fade > 0 && cP > 0.5 && s.c > 0.5) {
       var cosT = (pCb * s.Cb + pCr * s.Cr) / (cP * s.c);
-      if (cosT < -1) cosT = -1; else if (cosT > 1) cosT = 1;
+      // 预存的 YCbCr 是 Float32，同色比较时 cosθ 会比 1 小 1e-8 量级——开方再取幂会把它放大成 1e-3，直接钳平
+      if (cosT < -1) cosT = -1; else if (cosT > 0.9999999) cosT = 1;
       var u = Math.sqrt((1 - cosT) * 0.5);
       var h = Math.sqrt(u);
       dh = fade * h * Math.sqrt(h);   // u^0.75 = u^0.5 × u^0.25，拆成开方省掉 Math.pow
     }
     var dc = s.wc * (cP - s.c) / 128, dy = s.wy * (pY - s.Y) / 255;
-    return Math.sqrt(dh * dh + dc * dc + dy * dy);
+    // 黑 / 白 / 灰相对有色样本：不是同一种材料，按「有多无彩」×「样本有多彩」再推远一截
+    // （不加这条，黑字到红墨的色差只有 0.31，默认容差下就会被改亮）
+    var ach = cP < ACHRO_PIX ? (1 - cP / ACHRO_PIX) * s.solid * ACHRO_PUSH : 0;
+    return Math.sqrt(dh * dh + dc * dc + dy * dy + ach * ach);
   }
 
   function distanceRGB(a, b) {
@@ -363,14 +383,15 @@
 
   // 逐像素算「到最近样本的色差」，写进 dist / near（样本序号）。
   // pY/pCb/pCr/pC/dist/near 都是「本块内」下标 0..n-1；alpha 是整图像素，起点 i0。
-  function fillDist(pY, pCb, pCr, pC, alpha, i0, n, samples, dist, near) {
+  function fillDist(pY, pCb, pCr, pC, alpha, i0, n, samples, dist, near, yCut) {
     var far = D_MAX * 2;
     for (var i = 0; i < n; i++) {
       var j = i0 + i;
       if (alpha && alpha[j * 4 + 3] < 8) { dist[i] = far; near[i] = 0; continue; }   // 全透明像素不参与
       var best = far, bk = 0;
+      var pen = yCut < 255 ? ycutPenalty(pY[i], yCut) : 0;   // 亮度上限：亮过头的像素整体推远
       for (var k = 0; k < samples.length; k++) {
-        var d = colorDistance(pY[i], pCb[i], pCr[i], pC[i], samples[k]);
+        var d = colorDistance(pY[i], pCb[i], pCr[i], pC[i], samples[k]) + pen;
         if (d < best) { best = d; bk = k; }
       }
       dist[i] = best; near[i] = bk;
@@ -469,12 +490,13 @@
     extras: [],        // 「加选」的补充样本
     samples: [],       // [主样本, ...加选]（带 YCbCr）
     target: { r: 33, g: 150, b: 243 },
-    tol: DEFAULT_TOL, feather: 20, light: 0,
+    tol: DEFAULT_TOL, feather: 20, light: 0, yCut: 255,   // 亮度上限：255 = 关
     selCount: 0,
     mode: 'pick',      // 'pick' | 'move'
     addMode: false, maskView: false, comparing: false, picking: false, busy: false,
     view: { s: 1, tx: 0, ty: 0 }, fit: true,
-    history: []
+    history: [],      // [{p: PNG blob 的 Promise, steps: 当时已应用的步数}]
+    steps: 0          // 当前画面里已烘焙的替换步数（重置是否可点看它）
   };
 
   /* ---------- 元素 ---------- */
@@ -486,6 +508,7 @@
   var boxDst = $('boxDst'), swDst = $('swDst'), hexDst = $('hexDst');
   var rTol = $('rTol'), vTol = $('vTol'), rFeather = $('rFeather'), vFeather = $('vFeather');
   var rLight = $('rLight'), vLight = $('vLight');
+  var rYcut = $('rYcut'), vYcut = $('vYcut');
   var btnApply = $('btnApply'), btnReset = $('btnReset'), btnUndo = $('btnUndo'), btnSave = $('btnSave');
   var picker = $('picker'), pkTitle = $('pkTitle'), pkDone = $('pkDone'), svCv = $('svCv'), hueCv = $('hueCv');
   var pkHex = $('pkHex'), pkSw = $('pkSw'), pkPresets = $('pkPresets');
@@ -565,7 +588,7 @@
     S.origPvCv = null;   // 新图要重建原图预览
     // 换图 = 回到初始状态
     S.sample = null; S.extras = []; S.samples = [];
-    S.history = []; S.maskView = false; S.addMode = false;
+    S.history = []; S.steps = 0; S.maskView = false; S.addMode = false;
     btnMask.classList.remove('on'); btnAdd.classList.remove('on');
     restoreWork(S.orig.data);
     S.origCv = null;     // 原图全分辨率 canvas 只在建预览时用一次，之后留 ImageData 就够（16MP 省 64MB 常驻）
@@ -626,7 +649,7 @@
   function refreshSamples() {
     if (!S.work) return;
     S.samples = S.sample ? [sampleOf(S.sample)].concat(S.extras.map(sampleOf)) : [];
-    if (S.samples.length) fillDist(S.pY, S.pCb, S.pCr, S.pC, S.basePv.data, 0, S.pw * S.ph, S.samples, S.dist, S.near);
+    if (S.samples.length) fillDist(S.pY, S.pCb, S.pCr, S.pC, S.basePv.data, 0, S.pw * S.ph, S.samples, S.dist, S.near, S.yCut);
   }
 
   // 预览 = 当前结果 + 未应用的替换
@@ -884,7 +907,7 @@
         tY[i] = ycc[0]; tCb[i] = ycc[1]; tCr[i] = ycc[2];
         tC[i] = Math.sqrt(ycc[1] * ycc[1] + ycc[2] * ycc[2]);
       }
-      fillDist(tY, tCb, tCr, tC, srcData, i0, cnt, list, dist, near);
+      fillDist(tY, tCb, tCr, tC, srcData, i0, cnt, list, dist, near, S.yCut);
       blendPass(srcData, out, i0, cnt, dist, near, xfers, dmax, band, null);
       since += cnt;
       if (since >= 2000000) { since = 0; await tick(); }   // 让出主线程，界面不卡死
@@ -905,9 +928,15 @@
       S.workCv.toBlob(function (b) { resolve(b); }, 'image/png');
     });
   }
-  function pushHistory(p) {
-    S.history.push(p);
+  function pushHistory(p, steps) {
+    S.history.push({ p: p, steps: steps });
     if (S.history.length > HISTORY_MAX) S.history.shift();
+  }
+  // 应用 / 重置后清掉选区：画面即「当前结果」本身，再按撤销才看得出回退
+  function clearSelection() {
+    S.sample = null;
+    S.extras = [];
+    updateColors();
   }
 
   async function applyReplacement() {
@@ -917,8 +946,11 @@
     try {
       var snap = snapshot();
       S.work = new ImageData(await replaceFull(S.work.data), S.w, S.h);
-      pushHistory(snap);
+      pushHistory(snap, S.steps);
+      S.steps++;
+      clearSelection();
       afterFullResUpdate();
+      toast('已应用，可继续取下一种颜色');
     } catch (e) {
       toast('应用失败：' + (e && e.message ? e.message : e));
     } finally {
@@ -927,18 +959,19 @@
   }
 
   async function undoLast() {
-    var p = S.history.pop();
-    if (!p || S.busy) return;
+    var entry = S.history.pop();
+    if (!entry || S.busy) return;
     setBusy(true, '正在撤销…');
     await nextFrame();
     try {
-      var bmp = await createImageBitmap(await p);
+      var bmp = await createImageBitmap(await entry.p);
       var c = document.createElement('canvas');
       c.width = S.w; c.height = S.h;
       var ctx = c.getContext('2d', { willReadFrequently: true });
       ctx.drawImage(bmp, 0, 0);
       bmp.close();
       S.work = ctx.getImageData(0, 0, S.w, S.h);
+      S.steps = entry.steps;
       afterFullResUpdate();
     } catch (e) {
       toast('撤销失败：' + (e && e.message ? e.message : e));
@@ -948,12 +981,14 @@
   }
 
   async function resetAll() {
-    if (!S.work || S.busy) return;
+    if (!S.work || S.busy || (!S.steps && !S.sample)) return;
     setBusy(true, '正在重置…');
     await nextFrame();
     try {
-      pushHistory(snapshot());
+      pushHistory(snapshot(), S.steps);
       S.work = new ImageData(new Uint8ClampedArray(S.orig.data), S.w, S.h);
+      S.steps = 0;
+      clearSelection();
       afterFullResUpdate();
     } finally {
       setBusy(false);
@@ -1157,12 +1192,12 @@
     var loaded = !!S.work;
     btnUndo.disabled = !loaded || !S.history.length || S.busy;
     btnSave.disabled = !loaded || S.busy;
-    btnReset.disabled = !loaded || S.busy;
+    btnReset.disabled = !loaded || S.busy || (!S.steps && !S.sample);   // 没烘焙过也没取样 = 没东西可重置
     btnCompare.disabled = !loaded;
     btnFit.disabled = !loaded;
     btnApply.disabled = !loaded || !S.sample || !S.selCount || S.busy;
     btnAdd.disabled = !loaded; btnMask.disabled = !loaded;
-    rTol.disabled = !loaded; rFeather.disabled = !loaded; rLight.disabled = !loaded;
+    rTol.disabled = !loaded; rFeather.disabled = !loaded; rLight.disabled = !loaded; rYcut.disabled = !loaded;
   }
   function updateModeUI() {
     var btns = segMode.querySelectorAll('button');
@@ -1171,17 +1206,19 @@
     btnMask.classList.toggle('on', S.maskView);
     vTol.textContent = S.tol; vFeather.textContent = S.feather; vLight.textContent = S.light;
     rTol.value = S.tol; rFeather.value = S.feather; rLight.value = S.light;
+    rYcut.value = S.yCut; vYcut.textContent = S.yCut >= 255 ? '关' : S.yCut;
   }
 
   function setParam(key, value) {
     S[key] = value;
+    if (key === 'yCut') refreshSamples();   // 亮度上限作用在色差图上，要先重算
     updateModeUI();
     requestRender();
     persist();
   }
   function persist() {
     try {
-      localStorage.setItem(LS_KEY, JSON.stringify({ tol: S.tol, feather: S.feather, target: hexOf(S.target) }));
+      localStorage.setItem(LS_KEY, JSON.stringify({ tol: S.tol, feather: S.feather, target: hexOf(S.target), yCut: S.yCut }));
     } catch (e) { /* 隐私模式等场景写不进去，不影响使用 */ }
   }
   function restorePrefs() {
@@ -1192,6 +1229,7 @@
       if (t) S.target = t;
       if (o.tol >= 0 && o.tol <= 100) S.tol = o.tol;
       if (o.feather >= 0 && o.feather <= 100) S.feather = o.feather;
+      if (o.yCut >= 0 && o.yCut <= 255) S.yCut = o.yCut;
     } catch (e) { /* 坏数据当没有 */ }
   }
 
@@ -1220,6 +1258,7 @@
   rTol.addEventListener('input', function () { setParam('tol', +rTol.value); });
   rFeather.addEventListener('input', function () { setParam('feather', +rFeather.value); });
   rLight.addEventListener('input', function () { setParam('light', +rLight.value); });
+  rYcut.addEventListener('input', function () { setParam('yCut', +rYcut.value); });
 
   boxSrc.addEventListener('click', function () { openPicker('src'); });
   boxDst.addEventListener('click', function () { openPicker('target'); });
@@ -1244,7 +1283,7 @@
       return {
         loaded: !!S.work, name: S.name, w: S.w, h: S.h, pw: S.pw, ph: S.ph,
         sample: S.sample ? hexOf(S.sample) : null, extras: S.extras.map(hexOf), target: hexOf(S.target),
-        tol: S.tol, feather: S.feather, light: S.light, selCount: S.selCount,
+        tol: S.tol, feather: S.feather, light: S.light, yCut: S.yCut, steps: S.steps, selCount: S.selCount,
         historyLen: S.history.length, maskView: S.maskView, mode: S.mode, addMode: S.addMode,
         busy: S.busy, view: { s: S.view.s, tx: S.view.tx, ty: S.view.ty }, stage: { w: SW, h: SH }
       };
@@ -1270,7 +1309,11 @@
       afterColorChange();
       return true;
     },
-    setParam: function (key, value) { S[key] = value; updateModeUI(); renderPreview(); persist(); },
+    setParam: function (key, value) {
+      S[key] = value;
+      if (key === 'yCut') refreshSamples();
+      updateModeUI(); renderPreview(); persist();
+    },
     render: renderPreview
   };
   function readPx(d, sx, sy) {

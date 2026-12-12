@@ -116,6 +116,12 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
     Math.abs((cvBox.y - stBox.y) - (stBox.height - cvBox.height) / 2) <= 1,
     'cv ' + Math.round(cvBox.width) + '×' + Math.round(cvBox.height) + ' in stage ' + Math.round(stBox.width) + '×' + Math.round(stBox.height));
   check('载入：尚无样本，应用不可点', s.sample === null && await page.locator('#btnApply').isDisabled());
+  check('载入后：没取样也没应用过 → 重置不可点', await page.locator('#btnReset').isDisabled());
+  const wa0 = (await page.locator('#btnApply').boundingBox()).width, wr0 = (await page.locator('#btnReset').boundingBox()).width;
+  check('应用与重置等宽', Math.abs(wa0 - wr0) <= 0.5, wa0.toFixed(1) + ' / ' + wr0.toFixed(1));
+  const sliders = await page.evaluate(() => ['rTol', 'rFeather', 'rLight', 'rYcut'].map(id => { const r = document.getElementById(id).getBoundingClientRect(); return [Math.round(r.left * 10) / 10, Math.round(r.width * 10) / 10]; }));
+  check('四行滑杆左缘对齐、等宽', sliders.every(a => Math.abs(a[0] - sliders[0][0]) <= 0.5 && Math.abs(a[1] - sliders[0][1]) <= 0.5), JSON.stringify(sliders));
+  check('亮度上限：默认关闭（显示「关」）', s.yCut === 255 && (await page.locator('#vYcut').textContent()) === '关');
 
   // ================= 取色 =================
   const origin = await cpx(160, 200);
@@ -127,6 +133,7 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
   check('取色：放大镜收起', await page.locator('#loupe').isHidden());
   check('取色：默认容差 / 羽化 / 明度', s.tol === 35 && s.feather === 20 && s.light === 0, JSON.stringify([s.tol, s.feather, s.light]));
   check('取色：有选区，应用可点', s.selCount > 0 && await page.locator('#btnApply').isEnabled(), 'selCount=' + s.selCount);
+  check('取样后：有可丢弃的替换 → 重置可点', await page.locator('#btnReset').isEnabled());
   let p0 = await px(160, 200);
   check('预览：取样点 = 目标色', near(p0, DEFAULT_TARGET.concat([255]), 1), JSON.stringify(p0));
   const pRight = await px(270, 200), pLeft = await px(45, 200);
@@ -212,26 +219,49 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
   await page.waitForTimeout(60);
   check('目标色改回黄色', near(await px(160, 200), [255, 214, 0, 255], 1));
 
-  // ================= 应用 / 撤销 / 重置 =================
+  // ================= 应用 / 撤销 / 重置：每按一下画面必有变化 =================
   const t0 = Date.now();
+  const shownBeforeApply = await dpx(160, 200);
   await page.click('#btnApply');
   await page.waitForFunction(() => window.__cf.state().historyLen === 1 && !window.__cf.state().busy, null, { timeout: 30000 });
   const applyMs = Date.now() - t0;
+  s = await st();
   const afterApply = await cpx(160, 200);
   check('应用：全分辨率结果写入（取样点 = 目标色）', near(afterApply, [255, 214, 0, 255], 2), JSON.stringify(afterApply) + ' 耗时 ' + applyMs + 'ms');
   check('应用：未选中的蓝块原样', same(await cpx(440, 200), blue0));
   check('应用：红块整片已是黄色系', (await cpx(45, 200))[0] > 200 && (await cpx(270, 200))[0] > 200 && (await cpx(45, 200))[2] < 90,
     JSON.stringify([await cpx(45, 200), await cpx(270, 200)]));
-  check('应用：选区随颜色改变而清空 → 应用按钮禁用、撤销可用', (await st()).selCount === 0 && await page.locator('#btnApply').isDisabled() && await page.locator('#btnUndo').isEnabled());
+  check('应用：画面即结果本身（应用前后屏幕像素相同）', same(await dpx(160, 200), shownBeforeApply));
+  check('应用：选区清空（原色 —、应用禁用），重置与撤销可用',
+    s.sample === null && s.extras.length === 0 && s.selCount === 0 && (await page.locator('#hexSrc').textContent()) === '—' &&
+    await page.locator('#btnApply').isDisabled() && await page.locator('#btnReset').isEnabled() && await page.locator('#btnUndo').isEnabled());
+  check('应用：提示已应用', (await page.locator('#toast').textContent()).indexOf('已应用') === 0, await page.locator('#toast').textContent());
   await page.click('#btnUndo');
   await page.waitForFunction(() => window.__cf.state().historyLen === 0 && !window.__cf.state().busy, null, { timeout: 30000 });
-  check('撤销：像素级回到应用前', same(await cpx(160, 200), origin) && same(await cpx(45, 200), originDark), JSON.stringify(await cpx(160, 200)) + ' ' + JSON.stringify(await cpx(45, 200)));
-  check('撤销：撤销按钮禁用', await page.locator('#btnUndo').isDisabled());
+  check('撤销：画面回到应用前（屏幕像素 = 原图，肉眼可见）',
+    same(await dpx(160, 200), origin.slice(0, 3).concat([255])) && same(await cpx(160, 200), origin) && same(await cpx(45, 200), originDark),
+    JSON.stringify(await dpx(160, 200)));
+  check('撤销：没有可撤销的步骤 → 撤销 / 重置都禁用', await page.locator('#btnUndo').isDisabled() && await page.locator('#btnReset').isDisabled());
+
+  // 再应用一次然后重置：必须看到原图
+  await pickAt(160, 200);
   await page.click('#btnApply');
   await page.waitForFunction(() => window.__cf.state().historyLen === 1 && !window.__cf.state().busy, null, { timeout: 30000 });
   await page.click('#btnReset');
   await page.waitForFunction(() => window.__cf.state().historyLen === 2 && !window.__cf.state().busy, null, { timeout: 30000 });
-  check('重置：回到原图（且可撤销）', same(await cpx(160, 200), origin) && (await st()).historyLen === 2);
+  s = await st();
+  check('重置：画面回到原图（屏幕像素 = 原图）、选区清空',
+    same(await dpx(160, 200), origin.slice(0, 3).concat([255])) && same(await cpx(160, 200), origin) && s.sample === null && s.steps === 0);
+  check('重置：没有可重置的内容 → 重置禁用，撤销可用', await page.locator('#btnReset').isDisabled() && await page.locator('#btnUndo').isEnabled());
+  await page.click('#btnUndo');
+  await page.waitForFunction(() => window.__cf.state().historyLen === 1 && !window.__cf.state().busy, null, { timeout: 30000 });
+  check('撤销重置：画面恢复成应用后的样子', near(await dpx(160, 200), [255, 214, 0, 255], 1) && (await st()).steps === 1, JSON.stringify(await dpx(160, 200)));
+  await page.click('#btnUndo');
+  await page.waitForFunction(() => window.__cf.state().historyLen === 0 && !window.__cf.state().busy, null, { timeout: 30000 });
+  check('再撤销：退回原图，撤销禁用', same(await dpx(160, 200), origin.slice(0, 3).concat([255])) && await page.locator('#btnUndo').isDisabled());
+  // 回到「红→黄待应用」的状态，供后面的用例继续
+  await pickAt(160, 200);
+  check('重新取样后回到待应用状态', near(await px(160, 200), [255, 214, 0, 255], 1) && await page.locator('#btnApply').isEnabled());
 
   // ================= 移动 / 缩放 / 适应 =================
   await page.click('#segMode button[data-mode="move"]');
@@ -301,6 +331,38 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
   await page.click('#hexDst');
   const toast2 = await page.locator('#toast').textContent();
   check('复制：点 HEX 胶囊复制（execCommand 或原生桥），点色块只开浮层', toast2.indexOf('#FFD600') >= 0 && openedBySwatch, toast2);
+
+  // ================= 亮度上限（Y_cut）：JPEG 色度渗色 =================
+  await loadFixture('ink.png');
+  s = await st();
+  check('亮度上限：换图后仍是关闭', s.yCut === 255 && (await page.locator('#vYcut').textContent()) === '关');
+  const inkPt = [205, 50], haloPt = [205, 63], printPt = [125, 256], gridPt = [250, 150];
+  const haloOrig = await cpx(haloPt[0], haloPt[1]), printOrig = await cpx(printPt[0], printPt[1]), gridOrig = await cpx(gridPt[0], gridPt[1]);
+  check('夹具：渗色带亮度≈纸（>225）只带一点红色度，印刷黑字与格线各有其色',
+    haloOrig[0] > 240 && Math.round(0.299 * haloOrig[0] + 0.587 * haloOrig[1] + 0.114 * haloOrig[2]) > 225 && printOrig[0] < 40 && gridOrig[0] - gridOrig[2] > 15,
+    JSON.stringify([haloOrig, printOrig, gridOrig]));
+  await pickAt(inkPt[0], inkPt[1]);
+  await setP('tol', 45);
+  const haloNoCut = await px(haloPt[0], haloPt[1]);
+  check('亮度上限关闭 + 容差 45：渗色带被当成墨一起替换（色雾）', !near(haloNoCut, haloOrig, 6), JSON.stringify([haloOrig, haloNoCut]));
+  await setRange('#rYcut', 210);   // 真实滑杆事件
+  s = await st();
+  check('亮度上限拉到 210：渗色带逐字节不动（雾消失）', s.yCut === 210 && same(await px(haloPt[0], haloPt[1]), haloOrig) && (await page.locator('#vYcut').textContent()) === '210');
+  check('亮度上限 210：墨条本体照常替换', near(await px(inkPt[0], inkPt[1]), [255, 214, 0, 255], 1), JSON.stringify(await px(inkPt[0], inkPt[1])));
+  check('亮度上限 210：印刷黑字与格线不受影响', same(await px(printPt[0], printPt[1]), printOrig) && same(await px(gridPt[0], gridPt[1]), gridOrig));
+  await setRange('#rYcut', 0);
+  check('亮度上限拉到 0：全部挡掉（无选区、应用禁用、墨条原样）',
+    (await st()).selCount === 0 && await page.locator('#btnApply').isDisabled() && same(await px(inkPt[0], inkPt[1]), await cpx(inkPt[0], inkPt[1])));
+  await setRange('#rYcut', 210);
+  await page.waitForTimeout(80);
+  check('拉回 210：选区恢复', (await st()).selCount > 0 && await page.locator('#btnApply').isEnabled());
+  await page.click('#btnApply');
+  await page.waitForFunction(() => window.__cf.state().historyLen === 1 && !window.__cf.state().busy, null, { timeout: 30000 });
+  check('应用：全分辨率同样遵守亮度上限（渗色带逐字节不变、墨条已替换）',
+    same(await cpx(haloPt[0], haloPt[1]), haloOrig) && near(await cpx(inkPt[0], inkPt[1]), [255, 214, 0, 255], 2));
+  await setRange('#rYcut', 255);
+  check('亮度上限拉满 = 关闭（显示「关」）', (await st()).yCut === 255 && (await page.locator('#vYcut').textContent()) === '关');
+  await setP('tol', 35);
 
   // ================= 透明 PNG =================
   await loadFixture('alpha.png');
@@ -421,7 +483,7 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
   await page.reload();
   await page.waitForFunction(() => !!window.__cf);
   s = await st();
-  check('刷新后：目标色 / 容差 / 羽化恢复（最近一次改动是噪点图上设的 #FF00FF）', s.target === '#ff00ff' && s.tol === 35 && s.feather === 20, JSON.stringify([s.target, s.tol, s.feather]));
+  check('刷新后：目标色 / 容差 / 羽化 / 亮度上限恢复（最近一次改动是噪点图上设的 #FF00FF）', s.target === '#ff00ff' && s.tol === 35 && s.feather === 20 && s.yCut === 255, JSON.stringify([s.target, s.tol, s.feather]));
   check('刷新后：回到空状态', s.loaded === false && await page.locator('#pickBtn').isVisible());
 
   check('全程无 JS 报错', errors.length === 0, errors.join(' | ').slice(0, 400));
