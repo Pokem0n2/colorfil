@@ -11,7 +11,7 @@ if (begin < 0 || end < 0 || end <= begin) throw new Error('没找到核代码段
 
 const K = new Function(html.slice(begin, end) + [
   ';return { colorDistance: colorDistance, sampleOf: sampleOf, distanceRGB: distanceRGB,',
-  '  maskOf: maskOf, bandOf: bandOf, dmaxOf: dmaxOf, makeXfer: makeXfer, ycutPenalty: ycutPenalty, fillDist: fillDist, blendPass: blendPass, D_MAX: D_MAX, DEFAULT_TOL: DEFAULT_TOL };'
+  '  maskOf: maskOf, bandOf: bandOf, dmaxOf: dmaxOf, makeXfer: makeXfer, ycutPass: ycutPass, ycutStrength: ycutStrength, whitePointOf: whitePointOf, fillDist: fillDist, blendPass: blendPass, D_MAX: D_MAX, DEFAULT_TOL: DEFAULT_TOL };'
 ].join(' '))();
 
 let pass = 0, fail = 0;
@@ -73,10 +73,10 @@ check('灰样本不受「无彩色推远」影响（白 / 黑距离与之前一�
 
 // ---------- 3. 替换公式 ----------
 // 单像素跑一遍真实的 blendPass：dist=0（全选）、near=0
-function recolor(pixel, sample, target, light) {
+function recolor(pixel, sample, target, light, whiteY) {
   const src = new Uint8ClampedArray([pixel.r, pixel.g, pixel.b, pixel.a === undefined ? 255 : pixel.a]);
   const dst = new Uint8ClampedArray(4);
-  const xf = K.makeXfer(K.sampleOf(sample), target, light || 0);
+  const xf = K.makeXfer(K.sampleOf(sample), target, light || 0, whiteY);
   const n = K.blendPass(src, dst, 0, 1, new Float32Array([0]), new Uint8Array([0]), [xf], 0.5, 0.01, null);
   return { r: dst[0], g: dst[1], b: dst[2], a: dst[3], n };
 }
@@ -218,37 +218,130 @@ check('容差拉满是全选：dmax(100) 超过任何两色可达的最大色差
   'dmax(80)=' + K.dmaxOf(80).toFixed(3) + ' dmax(90)=' + K.dmaxOf(90).toFixed(3) + ' dmax(100)=' + K.dmaxOf(100).toFixed(3));
 check('容差 0 且不羽化时：原色本身全选，色差 0.01 以外不选', K.maskOf(0.01, K.dmaxOf(0), K.bandOf(0)) === 0 && K.maskOf(0, K.dmaxOf(0), K.bandOf(0)) === 1);
 
-// 亮度上限的「关闭」参照：手算不带惩罚的色差（旧版行为）
-var distanceNoCut = (function () {
-  const cs = [{ r: 190, g: 25, b: 25 }, { r: 248, g: 228, b: 226 }, { r: 210, g: 80, b: 80 }, { r: 250, g: 246, b: 240 }].map(K.sampleOf);
-  return cs.map(c => K.distanceRGB({ r: c.r, g: c.g, b: c.b }, { r: 190, g: 25, b: 25 }));
-})();
-
-// ---------- 5. 亮度上限（Y_cut）：挡掉「只有颜色、没有墨」的渗色像素 ----------
-console.log('--- 亮度上限（Y_cut）：JPEG 色度渗色 ---');
+// ---------- 5. 亮度上限（Y_cut）：对原图的预处理，去掉「只有颜色、没有墨」的渗色 ----------
+console.log('--- 亮度上限（Y_cut）：JPEG 色度渗色 → 预处理原图 ---');
 {
-  // 场景取自 Curie 的红墨字改色：色度渗到笔画周围纸面，亮度还是纸的亮度
-  const ink = { r: 190, g: 25, b: 25 }, bleed = { r: 248, g: 228, b: 226 }, edge = { r: 210, g: 80, b: 80 }, paper = { r: 250, g: 246, b: 240 };
-  const Y = c => 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
-  const yccs = [ink, bleed, edge, paper].map(c => { const o = K.sampleOf(c); return o; });
-  const d0 = new Float32Array(4), d210 = new Float32Array(4), d100 = new Float32Array(4), near0 = new Uint8Array(4);
-  const pY = new Float32Array(yccs.map(o => o.Y)), pCb = new Float32Array(yccs.map(o => o.Cb)), pCr = new Float32Array(yccs.map(o => o.Cr)), pC = new Float32Array(yccs.map(o => o.c));
-  const alpha = new Uint8ClampedArray(16).fill(255), samples = [K.sampleOf(ink)];
-  const band = K.bandOf(20), tol45 = K.dmaxOf(45), tol80 = K.dmaxOf(80);
-  K.fillDist(pY, pCb, pCr, pC, alpha, 0, 4, samples, d0, near0, 255);
-  K.fillDist(pY, pCb, pCr, pC, alpha, 0, 4, samples, d210, near0, 210);
-  K.fillDist(pY, pCb, pCr, pC, alpha, 0, 4, samples, d100, near0, 100);
-  check('渗色像素：亮度≈纸（>225）但色度不小（>8），颜色上确实像墨', Y(bleed) > 225 && yccs[1].c > 8 && K.distanceRGB(bleed, ink) < tol45,
-    'Y=' + Y(bleed).toFixed(1) + ' 色度=' + yccs[1].c.toFixed(1) + ' 到墨的色差=' + K.distanceRGB(bleed, ink).toFixed(3) + '（容差 45 阈值 ' + tol45.toFixed(3) + '）');
-  check('关闭时（255）：容差 45 下渗色像素被选中（就是灰雾 / 色雾的来源）', K.maskOf(d0[1], tol45, band) >= 0.5, 'm=' + K.maskOf(d0[1], tol45, band).toFixed(2));
-  check('Y_cut=210：渗色像素被挡掉（容差 80 也选不中）', K.maskOf(d210[1], tol80, band) === 0, '色差 ' + d0[1].toFixed(3) + ' → ' + d210[1].toFixed(3));
-  check('Y_cut=210：墨本体与淡墨边缘（亮度 119）不受影响', Math.abs(d210[0] - d0[0]) < 1e-6 && Math.abs(d210[2] - d0[2]) < 1e-6,
-    '墨 ' + d210[0].toFixed(4) + ' / 淡墨 ' + d210[2].toFixed(4));
-  check('Y_cut=100：连淡墨边缘（亮度 119）也被挡掉，墨本体仍在', K.maskOf(d100[2], tol45, band) === 0 && d100[0] < 1e-6);
-  check('纯纸怎么都不入选', K.maskOf(d0[3], tol45, band) === 0 && K.maskOf(d210[3], tol80, band) === 0);
-  check('惩罚函数：255 关闭、低于上限 8 级开始渐强、到上限满额、单调', K.ycutPenalty(255, 255) === 0 && K.ycutPenalty(202, 210) === 0 && K.ycutPenalty(206, 210) > 0 && K.ycutPenalty(206, 210) < K.ycutPenalty(209, 210) && K.ycutPenalty(210, 210) === K.D_MAX * 2 && K.ycutPenalty(250, 210) === K.D_MAX * 2);
-  check('关着时色差与不带惩罚一致（误差来自预存 Float32，< 1e-5）', Array.from(d0).every((v, i) => Math.abs(v - distanceNoCut[i]) < 1e-5), Array.from(d0).map(v => v.toExponential(2)).join(' '));
-  check('同色比较不被 Float32 量化放大（墨到自身的色差 < 1e-6）', d0[0] < 1e-6, 'd=' + d0[0].toExponential(2));
+  // 场景取自 Curie 的红墨字改色 + 三张真实扫描图实测：
+  // 渗色像素亮度中位 232~234、色度中位 16~17；真墨亮度 73~83、色度 43~52；格线 (231,228,228) 色度 3.6
+  const ink = [190, 25, 25], bleed = [255, 226, 222], edge = [210, 80, 80], paper = [250, 246, 240];
+  const grid = [231, 228, 228], black = [30, 30, 30], faint = [252, 238, 238];   // faint：亮度过了上限但色度不足 8
+  const rows = [ink, bleed, edge, paper, grid, black, faint];
+  const src = new Uint8ClampedArray(rows.length * 4);
+  rows.forEach((c, i) => { src[i * 4] = c[0]; src[i * 4 + 1] = c[1]; src[i * 4 + 2] = c[2]; src[i * 4 + 3] = 255; });
+  const luma = (d, i) => 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+  const chroma = (d, i) => {
+    const cb = -0.168736 * d[i * 4] - 0.331264 * d[i * 4 + 1] + 0.5 * d[i * 4 + 2];
+    const cr = 0.5 * d[i * 4] - 0.418688 * d[i * 4 + 1] - 0.081312 * d[i * 4 + 2];
+    return Math.sqrt(cb * cb + cr * cr);
+  };
+  const same = (a, b, i) => a[i * 4] === b[i * 4] && a[i * 4 + 1] === b[i * 4 + 1] && a[i * 4 + 2] === b[i * 4 + 2] && a[i * 4 + 3] === b[i * 4 + 3];
+
+  const off = new Uint8ClampedArray(src.length);
+  K.ycutPass(src, off, 0, rows.length, 255);
+  check('关闭（255）：输出与输入逐字节一致', off.every((v, i) => v === src[i]));
+
+  const cut = new Uint8ClampedArray(src.length);
+  K.ycutPass(src, cut, 0, rows.length, 190);
+  console.log('  渗色像素 ' + Array.from(src.slice(4, 7)) + '（亮度 ' + luma(src, 1).toFixed(1) + ' 色度 ' + chroma(src, 1).toFixed(1) + '）→ ' +
+    Array.from(cut.slice(4, 7)) + '（色度 ' + chroma(cut, 1).toFixed(1) + '）');
+  check('渗色像素：亮度 ≥ 上限且有色度 → 去色', chroma(cut, 1) <= 1.2, '色度 ' + chroma(src, 1).toFixed(1) + ' → ' + chroma(cut, 1).toFixed(1));
+  check('渗色像素：去色后亮度不变（误差 ≤ 1 级）', Math.abs(luma(cut, 1) - luma(src, 1)) <= 1,
+    luma(src, 1).toFixed(1) + ' → ' + luma(cut, 1).toFixed(1));
+  check('真墨 / 淡墨边缘 / 纸 / 黑字：亮度低于上限，逐字节不动', [0, 2, 3, 5].every(i => same(src, cut, i)));
+  check('格线：亮度过了上限但色度 3.6（< 8）算无彩 → 逐字节不动', same(src, cut, 4), '色度 ' + chroma(src, 4).toFixed(1));
+  check('色度不足 8 的淡粉同样不动', same(src, cut, 6), '亮度 ' + luma(src, 6).toFixed(1) + ' 色度 ' + chroma(src, 6).toFixed(1));
+
+  // 强度曲线：亮度到上限 → 1（上限以下 2 级开始渐强），再按色度 8→16 线性放大
+  const S = K.ycutStrength;
+  check('强度：255 关闭；上限以下 2 级开始、到上限满额；单调不减',
+    S(200, 30, 255) === 0 && S(187.9, 30, 190) === 0 && S(189, 30, 190) === 0.5 && S(190, 30, 190) === 1 && S(250, 30, 190) === 1 &&
+    S(188, 30, 190) <= S(188.5, 30, 190) && S(188.5, 30, 190) <= S(189, 30, 190),
+    '187.9→' + S(187.9, 30, 190) + ' 189→' + S(189, 30, 190) + ' 190→' + S(190, 30, 190));
+  check('强度：色度 ≤ 8 为 0，12 为一半，≥ 16 满额', S(200, 8, 190) === 0 && S(200, 4, 190) === 0 && S(200, 12, 190) === 0.5 && S(200, 16, 190) === 1 && S(200, 60, 190) === 1);
+
+  // 半去色的像素：色度减半、亮度不变
+  const half = new Uint8ClampedArray(src.length);
+  K.ycutPass(src, half, 0, rows.length, 190);
+  const mid = [255, 235, 230];   // 亮度 240.3、色度约 12（8 与 16 的中点）
+  const one = new Uint8ClampedArray([mid[0], mid[1], mid[2], 255]), oneOut = new Uint8ClampedArray(4);
+  K.ycutPass(one, oneOut, 0, 1, 190);
+  const cIn = chroma(one, 0), cWant = cIn * (1 - (cIn - 8) / 8);   // 强度 = (色度 − 8) / 8
+  console.log('  色度 ' + cIn.toFixed(1) + ' 的像素 ' + mid + ' → ' + Array.from(oneOut) + '，色度 ' + chroma(oneOut, 0).toFixed(1));
+  check('色度处于 8~16 中段的像素被按比例去掉一部分颜色（色度 12 → 约一半）', Math.abs(cIn - 12) < 1 && Math.abs(chroma(oneOut, 0) - cWant) <= 1.2 &&
+    Math.abs(luma(oneOut, 0) - luma(one, 0)) <= 1, chroma(one, 0).toFixed(1) + ' → ' + chroma(oneOut, 0).toFixed(1) + ' 期望 ' + cWant.toFixed(1));
+
+  // 分块与整图一致；块外字节不许动；就地处理结果相同
+  const chunked = new Uint8ClampedArray(src.length).fill(9);
+  K.ycutPass(src, chunked, 0, 3, 190);
+  K.ycutPass(src, chunked, 3, rows.length - 3, 190);
+  check('预处理：分两块与整图一次算逐字节一致', chunked.every((v, i) => v === cut[i]));
+  const part = new Uint8ClampedArray(src.length).fill(9);
+  K.ycutPass(src, part, 2, 3, 190);
+  check('预处理：只写块内字节，块外保持原值', same(cut, part, 2) && same(cut, part, 3) && same(cut, part, 4) &&
+    part[0] === 9 && part[3] === 9 && part[rows.length * 4 - 1] === 9);
+  const inPlace = new Uint8ClampedArray(src);
+  K.ycutPass(inPlace, inPlace, 0, rows.length, 190);
+  check('预处理：src 与 dst 同一块（就地）结果相同', inPlace.every((v, i) => v === cut[i]));
+
+  // 预处理后的像素再进替换：渗色成了灰色，被「无彩色推远」挡掉；墨与淡墨边缘照常入选
+  const samples = [K.sampleOf({ r: 190, g: 25, b: 25 })];
+  const n = rows.length, pY = new Float32Array(n), pCb = new Float32Array(n), pCr = new Float32Array(n), pC = new Float32Array(n);
+  const dist = new Float32Array(n), near = new Uint8Array(n);
+  for (let i = 0; i < n; i++) { const o = K.sampleOf({ r: cut[i * 4], g: cut[i * 4 + 1], b: cut[i * 4 + 2] }); pY[i] = o.Y; pCb[i] = o.Cb; pCr[i] = o.Cr; pC[i] = o.c; }
+  K.fillDist(pY, pCb, pCr, pC, cut, 0, n, samples, dist, near);
+  const tol45 = K.dmaxOf(45), tol80 = K.dmaxOf(80), band = K.bandOf(20);
+  console.log('  预处理后到墨的色差：墨 ' + dist[0].toFixed(3) + ' 渗色 ' + dist[1].toFixed(3) + '（原为 ' + K.distanceRGB({ r: bleed[0], g: bleed[1], b: bleed[2] }, { r: 190, g: 25, b: 25 }).toFixed(3) + '）淡墨边缘 ' + dist[2].toFixed(3) + ' 格线 ' + dist[4].toFixed(3));
+  check('渗色像素：预处理前容差 45 就能选中，预处理后默认 / 45 容差都选不中',
+    K.distanceRGB({ r: bleed[0], g: bleed[1], b: bleed[2] }, { r: 190, g: 25, b: 25 }) < tol45 &&
+    K.maskOf(dist[1], K.dmaxOf(K.DEFAULT_TOL), band) === 0 && K.maskOf(dist[1], tol45, band) === 0,
+    '色差 ' + K.distanceRGB({ r: bleed[0], g: bleed[1], b: bleed[2] }, { r: 190, g: 25, b: 25 }).toFixed(3) + ' → ' + dist[1].toFixed(3) + '（容差 45 阈值 ' + tol45.toFixed(3) + '）');
+  const hazeOut = recolor({ r: 234, g: 234, b: 234 }, { r: 190, g: 25, b: 25 }, { r: 30, g: 30, b: 30 }, 0, 255);
+  check('容差拉到 80 以上时去色后的灰也会入选，但输出仍是等亮度的中性灰（看不出来）',
+    K.maskOf(dist[1], tol80, band) === 1 && hazeOut.n === 1 && Math.max(hazeOut.r, hazeOut.g, hazeOut.b) - Math.min(hazeOut.r, hazeOut.g, hazeOut.b) <= 1 && hazeOut.r >= 222,
+    '输出 (' + hazeOut.r + ',' + hazeOut.g + ',' + hazeOut.b + ')');
+  check('墨本体与淡墨边缘：预处理后仍全部入选', K.maskOf(dist[0], tol45, band) === 1 && K.maskOf(dist[2], tol45, band) === 1);
+  check('纸 / 格线 / 黑字在默认与 45 容差下都不入选', [3, 4, 5].every(i => K.maskOf(dist[i], tol45, band) === 0 && K.maskOf(dist[i], K.dmaxOf(K.DEFAULT_TOL), band) === 0),
+    '色差 纸 ' + dist[3].toFixed(3) + ' 格线 ' + dist[4].toFixed(3) + ' 黑字 ' + dist[5].toFixed(3) + '（容差 45 阈值 ' + tol45.toFixed(3) + '）');
+  check('选区环节不再带亮度参数（fillDist 共 10 个形参）', K.fillDist.length === 10, 'length=' + K.fillDist.length);
+}
+
+// ---------- 6. 亮度映射：背景白点锚定 ----------
+console.log('--- 亮度映射：背景白点锚定（红墨换黑的边缘阶梯） ---');
+{
+  // 灰像素进替换：输出色度为 0，输出的 R=G=B 就是映射后的亮度 T(Y)，单独考亮度这一维
+  const T = (Y, sample, target, whiteY) => {
+    const out = recolor({ r: Y, g: Y, b: Y }, sample, target, 0, whiteY);
+    return out.r;
+  };
+  const ink = { r: 190, g: 25, b: 25 }, blackT = { r: 30, g: 30, b: 30 };
+  const sY = ycc(ink).Y, tY = ycc(blackT).Y;
+  const slope = (255 - tY) / (255 - sY), icpt = tY - slope * sY;
+  console.log('  红墨（亮度 ' + sY.toFixed(1) + '）→ 黑（亮度 ' + tY.toFixed(1) + '），背景白点 255：斜率 ' + slope.toFixed(3));
+  [100, 150, 200, 248].forEach(Y => console.log('    T(' + Y + ') = ' + T(Y, ink, blackT, 255) + '   旧映射 = ' + T(Y, ink, blackT)));
+  check('锚定后：T(Y) = 斜率×Y + 截距，斜率 = (白点 − 目标)/(白点 − 样本)', Math.abs(slope - 1.237) < 0.01);
+  check('锚定后：笔画边缘的中间调按同一斜率走，不被压黑',
+    [100, 150, 200].every(Y => Math.abs(T(Y, ink, blackT, 255) - (slope * Y + icpt)) <= 1.5),
+    'T(100)=' + T(100, ink, blackT, 255) + ' T(150)=' + T(150, ink, blackT, 255) + ' T(200)=' + T(200, ink, blackT, 255) + ' 期望 ' + (slope * 100 + icpt).toFixed(1) + ' / ' + (slope * 150 + icpt).toFixed(1) + ' / ' + (slope * 200 + icpt).toFixed(1));
+  check('锚定后：接近白点的边缘像素保持接近白（248 → 246 左右），旧映射会压到 102',
+    Math.abs(T(248, ink, blackT, 255) - 248) <= 3 && T(248, ink, blackT) <= 105, '新 ' + T(248, ink, blackT, 255) + ' / 旧 ' + T(248, ink, blackT));
+  const exact = recolor(ink, ink, blackT, 0, 255);
+  check('锚定不影响「取样点 = 目标色」', maxDiff(exact, blackT) <= 1, maxDiff(exact, blackT) + ' / 255');
+  check('白点 235（偏黄的扫描纸）：T(235) 保持 235', Math.abs(T(235, ink, blackT, 235) - 235) <= 1.5, 'T(235)=' + T(235, ink, blackT, 235));
+
+  // 样本亮度逼近白点（跨度 < 24）→ 退回旧映射，不放大近白的噪点
+  const pale = { r: 250, g: 236, b: 236 };
+  const paleY = ycc(pale).Y;
+  check('样本离白点不足 24 级：退回旧映射（与不传白点逐像素一致），不放大近白的噪点',
+    paleY > 255 - 24 && [100, 200, 250].every(Y => T(Y, pale, blackT, 255) === T(Y, pale, blackT)), '样本亮度 ' + paleY.toFixed(1));
+  check('不传白点（旧调用方式）：结果与旧映射一致', T(248, ink, blackT) === T(248, ink, blackT, undefined));
+
+  // 斜率护栏：亮墨（亮度 150）换黑时 (225/105) = 2.14，压到 1.6；T(样本) 仍 = 目标亮度
+  const light = { r: 240, g: 100, b: 100 }, lY = ycc(light).Y;
+  const capped = T(lY, light, blackT, 255);
+  check('斜率超过 1.6 被压住（防噪点放大），T(样本) 仍等于目标亮度 30', (255 - tY) / (255 - lY) > 1.6 && Math.abs(capped - 30) <= 1,
+    '样本亮度 ' + lY.toFixed(1) + ' 理论斜率 ' + ((255 - tY) / (255 - lY)).toFixed(2) + ' T(样本)=' + capped);
+  check('压住斜率后白点仍基本保持：T(250) = 1.6×250 + 30 − 1.6×样本亮度', Math.abs(T(250, light, blackT, 255) - (1.6 * 250 + tY - 1.6 * lY)) <= 1.5 && T(250, light, blackT, 255) >= 195,
+    'T(250)=' + T(250, light, blackT, 255) + ' 期望 ' + (1.6 * 250 + tY - 1.6 * lY).toFixed(1));
 }
 
 console.log('--- 分块：全分辨率按行分块与整图一次算一致 ---');
@@ -262,19 +355,19 @@ console.log('--- 分块：全分辨率按行分块与整图一次算一致 ---')
   }
   const samples = [K.sampleOf({ r: 200, g: 30, b: 30 })];
   const xf = [K.makeXfer(samples[0], { r: 43, g: 160, b: 71 }, 0)];
-  function run(rows, yCut) {
-    const out = new Uint8ClampedArray(data);
+  function run(rows, base) {
+    const src = base || data, out = new Uint8ClampedArray(src);
     let selected = 0;
     for (let y0 = 0; y0 < H; y0 += rows) {
       const cnt = W * Math.min(rows, H - y0), i0 = y0 * W;
       const tY = new Float32Array(cnt), tCb = new Float32Array(cnt), tCr = new Float32Array(cnt), tC = new Float32Array(cnt);
       const dist = new Float32Array(cnt), near = new Uint8Array(cnt);
       for (let i = 0; i < cnt; i++) {
-        const s = K.sampleOf({ r: data[(i0 + i) * 4], g: data[(i0 + i) * 4 + 1], b: data[(i0 + i) * 4 + 2] });
+        const s = K.sampleOf({ r: src[(i0 + i) * 4], g: src[(i0 + i) * 4 + 1], b: src[(i0 + i) * 4 + 2] });
         tY[i] = s.Y; tCb[i] = s.Cb; tCr[i] = s.Cr; tC[i] = s.c;
       }
-      K.fillDist(tY, tCb, tCr, tC, data, i0, cnt, samples, dist, near, yCut === undefined ? 255 : yCut);
-      selected += K.blendPass(data, out, i0, cnt, dist, near, xf, K.dmaxOf(35), K.bandOf(20), null);
+      K.fillDist(tY, tCb, tCr, tC, src, i0, cnt, samples, dist, near);
+      selected += K.blendPass(src, out, i0, cnt, dist, near, xf, K.dmaxOf(35), K.bandOf(20), null);
     }
     return { out, selected };
   }
@@ -285,13 +378,61 @@ console.log('--- 分块：全分辨率按行分块与整图一次算一致 ---')
   check('红块 60 个像素全部入选（含末块第 6~9 行的粉色阶）', whole.selected === 60, 'selected=' + whole.selected);
   check('分块路径后续块确实被替换（末块第 9 行粉色阶变绿）', whole.out[(9 * W + 5) * 4 + 1] > data[(9 * W + 5) * 4 + 1] + 20 && whole.out[(9 * W + 5) * 4] < data[(9 * W + 5) * 4] - 40, '末行 G: ' + data[(9 * W + 5) * 4 + 1] + ' → ' + whole.out[(9 * W + 5) * 4 + 1] + '，R: 200 → ' + whole.out[(9 * W + 5) * 4]);
   check('未被选中的蓝块逐字节不变', Array.from(whole.out.slice(6 * 4, 6 * 4 + 4)).every((v, k) => v === data[6 * 4 + k]));
-  // 带亮度上限再对照：红块向下渐亮（亮度 81 → 157），上限 120 应只留前 4 行
-  const cutWhole = run(H, 120), cutChunked = run(3, 120);
+  // 亮度上限是预处理：红块向下渐亮（亮度 81 → 157），上限 120 → 第 5~10 行（亮度 ≥ 123）先被去色成灰，再进替换
+  const pre = new Uint8ClampedArray(N * 4), preChunked = new Uint8ClampedArray(N * 4);
+  K.ycutPass(data, pre, 0, N, 120);
+  for (let y0 = 0; y0 < H; y0 += 3) K.ycutPass(data, preChunked, y0 * W, W * Math.min(3, H - y0), 120);
+  check('亮度上限预处理：按 3 行分块与整图逐字节一致', preChunked.every((v, i) => v === pre[i]));
+  const preWhole = run(H, pre), preChunked2 = run(3, pre);
   let diffCut = 0;
-  for (let i = 0; i < cutWhole.out.length; i++) if (cutWhole.out[i] !== cutChunked.out[i]) diffCut++;
-  check('带亮度上限：分块与整图逐字节一致', diffCut === 0 && cutWhole.selected === cutChunked.selected, '不同字节 ' + diffCut + '，选中 ' + cutWhole.selected + ' / ' + cutChunked.selected);
-  check('亮度上限 120：亮度 ≥ 112 的第 5~10 行（36 像素）被挡掉，前 4 行照常替换', cutWhole.selected === 24, 'selected=' + cutWhole.selected);
-  check('亮度上限只挡亮行：被挡行逐字节不变，暗行仍替换', Array.from(cutWhole.out.slice((9 * W + 5) * 4, (9 * W + 5) * 4 + 3)).every((v, k) => v === data[(9 * W + 5) * 4 + k]) && cutWhole.out[(0 * W + 5) * 4 + 1] !== data[(0 * W + 5) * 4 + 1]);
+  for (let i = 0; i < preWhole.out.length; i++) if (preWhole.out[i] !== preChunked2.out[i]) diffCut++;
+  check('预处理后的替换：分块与整图逐字节一致', diffCut === 0 && preWhole.selected === preChunked2.selected, '不同字节 ' + diffCut + '，选中 ' + preWhole.selected + ' / ' + preChunked2.selected);
+  check('亮度上限 120：第 5~10 行（36 像素）去色后成了灰，相对红样本被推远 → 不入选；前 5 行（30 像素）照常替换', preWhole.selected === 30, 'selected=' + preWhole.selected);
+  const g9 = (9 * W + 5) * 4, lumaIn = 0.299 * data[g9] + 0.587 * data[g9 + 1] + 0.114 * data[g9 + 2], lumaOut = 0.299 * preWhole.out[g9] + 0.587 * preWhole.out[g9 + 1] + 0.114 * preWhole.out[g9 + 2];
+  console.log('  末行像素 ' + Array.from(data.slice(g9, g9 + 3)) + '（亮度 ' + lumaIn.toFixed(1) + '）→ ' + Array.from(preWhole.out.slice(g9, g9 + 3)) + '（亮度 ' + lumaOut.toFixed(1) + '）');
+  check('被去色的行：输出 R=G=B 的灰，亮度不变', Math.max(preWhole.out[g9], preWhole.out[g9 + 1], preWhole.out[g9 + 2]) - Math.min(preWhole.out[g9], preWhole.out[g9 + 1], preWhole.out[g9 + 2]) <= 1 && Math.abs(lumaOut - lumaIn) <= 1);
+  check('未到上限的行仍被替换成绿', preWhole.out[(0 * W + 5) * 4 + 1] !== data[(0 * W + 5) * 4 + 1] && preWhole.out[(0 * W + 5) * 4 + 1] > 100, '首行 G: ' + data[(0 * W + 5) * 4 + 1] + ' → ' + preWhole.out[(0 * W + 5) * 4 + 1]);
+}
+
+// ---------- 7. 背景白点：亮度映射的锚点 ----------
+console.log('--- 背景白点（亮度映射的锚点） ---');
+{
+  // 独立实现一份（排序 + 累计）当参照：累计到 97% 的那一档亮度
+  const expect = (arr) => {
+    const lumas = [];
+    for (let i = 0; i < arr.length; i += 4) {
+      if (arr[i + 3] < 8) continue;
+      lumas.push(Math.min(255, (0.299 * arr[i] + 0.587 * arr[i + 1] + 0.114 * arr[i + 2]) | 0));
+    }
+    lumas.sort((a, b) => a - b);
+    return lumas[Math.ceil(lumas.length * 0.97) - 1];
+  };
+  const put = (buf, i, r, g, b, a) => { buf[i * 4] = r; buf[i * 4 + 1] = g; buf[i * 4 + 2] = b; buf[i * 4 + 3] = a === undefined ? 255 : a; };
+  // 200 个像素：一半中性（亮度 100~199 各一个），一半有彩（亮度约 237）→ 只看中性那半
+  const mixed = new Uint8ClampedArray(200 * 4), neutralOnly = new Uint8ClampedArray(100 * 4);
+  for (let i = 0; i < 100; i++) {
+    put(mixed, i, 100 + i, 100 + i, 100 + i); put(neutralOnly, i, 100 + i, 100 + i, 100 + i);
+    put(mixed, 100 + i, 255, 250, 120);   // 色度约 67
+  }
+  console.log('  中性一半的白点 ' + K.whitePointOf(neutralOnly) + '，混入一半亮的有彩像素后 ' + K.whitePointOf(mixed));
+  check('白点只看近无彩像素：亮的有彩像素（如黄色墨迹）不把白点拉高',
+    K.whitePointOf(mixed) === K.whitePointOf(neutralOnly) && K.whitePointOf(mixed) === expect(neutralOnly) && K.whitePointOf(mixed) < 200,
+    '白点 ' + K.whitePointOf(mixed) + ' / 参照 ' + expect(neutralOnly) + '（全图 97 分位会是 ' + expect(mixed) + '）');
+  // 中性像素不足 1% → 退回全图
+  const colorful = new Uint8ClampedArray(300 * 4);
+  for (let i = 0; i < 300; i++) put(colorful, i, 60 + (i % 3) * 60, 20, 200);   // 全是有彩的紫红
+  put(colorful, 299, 250, 250, 250);                                                    // 只有 1 个中性像素
+  check('中性像素不足 1% 时退回全图 97 分位', K.whitePointOf(colorful) === expect(colorful), K.whitePointOf(colorful) + ' / 参照 ' + expect(colorful));
+  // 全透明像素不参与；空图返回 255
+  const trans = new Uint8ClampedArray(50 * 4);
+  for (let i = 0; i < 50; i++) put(trans, i, 255, 0, 0, 0);
+  check('全透明像素不参与统计（没有可统计的像素 → 255）', K.whitePointOf(trans) === 255, '白点 ' + K.whitePointOf(trans));
+  // 纸面亮度 200~254 大致均匀的扫描图：白点落在靠纸面最亮的一档
+  const scan = new Uint8ClampedArray(1000 * 4);
+  for (let i = 0; i < 1000; i++) { const L = 200 + (i % 55); put(scan, i, L, L, L); }
+  put(scan, 500, 190, 25, 25);
+  console.log('  扫描纸（亮度 200~254 均匀分布）的白点 ' + K.whitePointOf(scan) + ' / 参照 ' + expect(scan));
+  check('扫描纸（亮度 200~254 均匀分布）：白点落在最亮的一两档，与参照一致', K.whitePointOf(scan) >= 251 && K.whitePointOf(scan) === expect(scan), '白点 ' + K.whitePointOf(scan) + ' / 参照 ' + expect(scan));
 }
 
 console.log('\n' + pass + ' 项通过，' + fail + ' 项失败');

@@ -260,14 +260,16 @@
 
 <script>
 "use strict";
-/* Colorfil v0.2.0 — 取色替换（离线单文件）
+/* Colorfil v0.3.0 — 取色替换（离线单文件）
    流程：吸管取样 → 按「色差」圈出选区（容差 / 羽化）→ 把选区里的颜色换成目标色，
    保留原有明暗与纹理 → 可多步「应用」叠加 → 导出 PNG。
    颜色空间：选区与替换都在 YCbCr（BT.601）里做，亮度 Y 与色度 (Cb, Cr) 分离，
    替换时把色度向量转到目标色相并缩放、亮度按映射对齐目标明度，阴影高光自然保留。
    显示用缩小的预览图实时算，「应用 / 保存」时再对全分辨率原图跑同一套算法。
-   「亮度上限」（Y_cut）：亮度不低于上限的像素即使颜色接近也不入选——JPEG 色度渗色会把
-   笔画周围的纸面染上一点颜色，这些像素「只有颜色、没有墨」，靠亮度把它们挡在选区外。 */
+   两段式：原图 → [亮度上限预处理] → 处理后的图 → [取样 / 容差 / 羽化 / 明度 / 替换（可多步）]。
+   「亮度上限」（Y_cut）是原图自己的预处理，与取了什么色、换成什么色无关：亮度不低于上限的
+   有彩色像素去掉颜色、保留亮度——JPEG 色度渗色会把笔画周围的纸面染上一点颜色，这些像素
+   「只有颜色、没有墨」。改了亮度上限，已应用的替换步骤会在新的预处理图上重放一遍。 */
 
 (function () {
   /* ---------- 常量 ---------- */
@@ -298,15 +300,40 @@
     return out;
   }
 
-  var YCUT_BAND = 8;    // 「亮度上限」的软过渡宽度（亮度级）：上限以下 8 级开始渐弱，免得切出硬锯齿
-  // 亮度上限（Y_cut）：亮度不低于上限的像素视作「只有颜色、没有墨」（JPEG 4:2:0 色度渗色），
-  // 色差被推到常规容差选不中的程度；255 = 关闭
-  function ycutPenalty(pY, yCut) {
+  var YCUT_KNEE = 2;    // 亮度上限的过渡宽度（亮度级）：刻意做窄——半去色的像素颜色上仍像墨，留着会被选进替换
+  var CHROMA_LO = 8, CHROMA_HI = 16;   // 色度低于 8 算无彩（纸、灰线、黑字），高于 16 算有彩（JPEG 渗色的色度中位约 16）
+  // 亮度上限的强度：亮度到上限 → 1（上限以下 2 级开始渐强），再按「有多彩」缩一档
+  function ycutStrength(pY, cP, yCut) {
     if (yCut >= 255) return 0;
-    var t = (pY - (yCut - YCUT_BAND)) / YCUT_BAND;
+    var t = (pY - (yCut - YCUT_KNEE)) / YCUT_KNEE;
     if (t <= 0) return 0;
-    if (t >= 1) return D_MAX * 2;
-    return D_MAX * 2 * t * t * (3 - 2 * t);
+    if (t > 1) t = 1;
+    var a = t * t * (3 - 2 * t);
+    var p = (cP - CHROMA_LO) / (CHROMA_HI - CHROMA_LO);
+    if (p <= 0) return 0;
+    if (p > 1) p = 1;
+    return a * p;
+  }
+  // 亮度上限预处理：亮度不低于上限的有彩色像素去掉颜色、保留亮度。src → dst（可同一块）
+  function ycutPass(src, dst, i0, n, yCut) {
+    if (src !== dst) dst.set(src.subarray(i0 * 4, (i0 + n) * 4), i0 * 4);   // set 的第二个参数是目标起点，漏了就会写回开头
+    if (yCut >= 255) return;
+    var end = i0 + n;
+    for (var i = i0; i < end; i++) {
+      var p = i * 4;
+      if (src[p + 3] < 8) continue;
+      var r = src[p], g = src[p + 1], b = src[p + 2];
+      var Y = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (Y < yCut - YCUT_KNEE) continue;          // 还没到过渡带，不用算色度
+      var cb = -0.168736 * r - 0.331264 * g + 0.5 * b;
+      var cr = 0.5 * r - 0.418688 * g - 0.081312 * b;
+      var k = ycutStrength(Y, Math.sqrt(cb * cb + cr * cr), yCut);
+      if (k <= 0) continue;
+      var f = 1 - k, ocb = cb * f, ocr = cr * f;
+      dst[p] = Y + 1.402 * ocr;
+      dst[p + 1] = Y - 0.344136 * ocb - 0.714136 * ocr;
+      dst[p + 2] = Y + 1.772 * ocb;                // Uint8ClampedArray 自动取整截断
+    }
   }
 
   // 颜色 → 样本（带 YCbCr 与色度长度）
@@ -362,15 +389,25 @@
   // 样本 → 目标 的替换参数（每个样本算一次，逐像素只做旋转 + 缩放）
   var CHROMA_TRUST_LO = 6, CHROMA_TRUST_HI = 30;   // 像素色度低于 6 完全不信它的色相，高于 30 完全信
   var CHROMA_HEADROOM = 1.25;                      // 输出色度最多到目标的 1.25 倍（防噪点被倍率放大成彩斑）
-  function makeXfer(s, target, light) {
+  var WHITE_GAP = 24, WHITE_MAX_SLOPE = 1.6;       // 背景白点至少比样本亮这么多才锚；锚定时斜率压在这个上限内
+  function makeXfer(s, target, light, whiteY) {
     var t = sampleOf(target);
     var ang = Math.atan2(t.Cr, t.Cb) - Math.atan2(s.Cr, s.Cb);      // 样本色相 → 目标色相
     // 色度倍率 = 目标色度 / 样本色度：取样点恰好等于目标色（灰 → 鲜色也成立，不封顶）
     var scale = t.c / Math.max(s.c, 0.5);
-    // 亮度仿射映射：把样本亮度对到目标亮度，斜率尽量保持 1 且不冲出 [0,255]；
-    // 斜率下限 0.35，给阴影高光留一点纹理
-    var a = Math.min(1, (255 - t.Y) / Math.max(1, 255 - s.Y), t.Y / Math.max(1, s.Y));
-    if (a < 0.35) a = 0.35;
+    // 亮度仿射映射（两种定法都保证 T(样本亮度) = 目标亮度）：
+    // ① 背景白点比样本亮出一截 → 再锚一点 T(背景亮度) = 背景亮度：笔画边缘的浓淡阶梯原样保留，
+    //    选区边界也不会突然变暗（红墨换黑时差别最大——实测三张扫描图，边缘阶梯与 Curie 成品逐档一致）；
+    //    斜率压在 [0.35, 1.6]
+    // ② 样本本身已接近白 → 退回「斜率尽量贴近 1 且不冲出 [0,255]」，下限 0.35 给阴影高光留纹理
+    var a;
+    if (whiteY >= s.Y + WHITE_GAP) {
+      a = (whiteY - t.Y) / (whiteY - s.Y);
+      if (a > WHITE_MAX_SLOPE) a = WHITE_MAX_SLOPE; else if (a < 0.35) a = 0.35;
+    } else {
+      a = Math.min(1, (255 - t.Y) / Math.max(1, 255 - s.Y), t.Y / Math.max(1, s.Y));
+      if (a < 0.35) a = 0.35;
+    }
     var cMax = CHROMA_HEADROOM * t.c + 6;
     // 样本自己都没什么彩色时，邻域像素的色相同样不可信
     var trust = Math.min(1, s.c / CHROMA_REF);
@@ -379,19 +416,38 @@
              tLen: t.c, invSY: 1 / Math.max(1, s.Y), cMax: cMax, cMax2: cMax * cMax,
              a: a, b: t.Y - a * s.Y, light: light / 100 };
   }
+  // 背景白点：近无彩像素（色度 < 12）里偏亮的那些——亮度直方图累计到 97% 的那一档；
+  // 中性像素不足 1% 就退回全图。亮度映射用它锚定（见 makeXfer）
+  function whitePointOf(data) {
+    var n = data.length / 4, hist = new Uint32Array(256), histAll = new Uint32Array(256), neutral = 0, i, Y;
+    for (i = 0; i < data.length; i += 4) {
+      if (data[i + 3] < 8) continue;
+      Y = (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) | 0;
+      if (Y > 255) Y = 255;
+      histAll[Y]++;
+      var cb = -0.168736 * data[i] - 0.331264 * data[i + 1] + 0.5 * data[i + 2];
+      var cr = 0.5 * data[i] - 0.418688 * data[i + 1] - 0.081312 * data[i + 2];
+      if (cb * cb + cr * cr < 144) { hist[Y]++; neutral++; }   // 色度 < 12
+    }
+    var use = neutral > n * 0.01 ? hist : histAll, total = 0, acc = 0;
+    for (i = 0; i < 256; i++) total += use[i];
+    if (!total) return 255;              // 没有可统计的像素（全透明）
+    for (i = 0; i < 256; i++) { acc += use[i]; if (acc >= total * 0.97) return i; }
+    return 255;
+  }
+
 /*== kernels end ==*/
 
   // 逐像素算「到最近样本的色差」，写进 dist / near（样本序号）。
   // pY/pCb/pCr/pC/dist/near 都是「本块内」下标 0..n-1；alpha 是整图像素，起点 i0。
-  function fillDist(pY, pCb, pCr, pC, alpha, i0, n, samples, dist, near, yCut) {
+  function fillDist(pY, pCb, pCr, pC, alpha, i0, n, samples, dist, near) {
     var far = D_MAX * 2;
     for (var i = 0; i < n; i++) {
       var j = i0 + i;
       if (alpha && alpha[j * 4 + 3] < 8) { dist[i] = far; near[i] = 0; continue; }   // 全透明像素不参与
       var best = far, bk = 0;
-      var pen = yCut < 255 ? ycutPenalty(pY[i], yCut) : 0;   // 亮度上限：亮过头的像素整体推远
       for (var k = 0; k < samples.length; k++) {
-        var d = colorDistance(pY[i], pCb[i], pCr[i], pC[i], samples[k]) + pen;
+        var d = colorDistance(pY[i], pCb[i], pCr[i], pC[i], samples[k]);
         if (d < best) { best = d; bk = k; }
       }
       dist[i] = best; near[i] = bk;
@@ -477,15 +533,19 @@
   /* ---------- 状态 ---------- */
   var S = {
     name: '', ow: 0, oh: 0, w: 0, h: 0,
-    orig: null,        // ImageData 原图（重置 / 对比）
-    work: null,        // ImageData 已应用的结果（取色来源）
+    orig: null,        // ImageData 原图
+    origCv: null,      // 原图 canvas（只在建预览时用一次）
+    origPv: null,      // 缩小后的原图（预览尺寸）
+    srcPv: null, srcPvKey: null,   // 亮度上限预处理后的原图（预览尺寸）及其对应的亮度上限
+    work: null,        // ImageData 当前结果 = 预处理原图 + 已应用的步骤（取色来源）
     workCv: null,      // 与 work 同步的 canvas（放大镜取景、生成预览）
-    origCv: null,      // 原图 canvas
+    whiteY: 255,       // 背景白点（预处理图里近无彩像素的亮度 97 分位），亮度映射用它锚定
     pw: 0, ph: 0,      // 预览尺寸
-    pY: null, pCb: null, pCr: null, pC: null,   // 预览像素的 YCbCr 与色度
+    pY: null, pCb: null, pCr: null, pC: null,   // 预览基图像素的 YCbCr 与色度
     dist: null, near: null, maskPv: null,
-    basePv: null, resPv: null,
+    basePv: null, resPv: null,   // 预览：当前结果 / 叠加待应用替换
     baseCv: null, origPvCv: null, maskCv: null,
+    fY: null, fCb: null, fCr: null, fC: null, fDist: null, fNear: null,   // 预览尺寸上重放步骤用的临时数组
     sample: null,      // 主样本 {r,g,b}
     extras: [],        // 「加选」的补充样本
     samples: [],       // [主样本, ...加选]（带 YCbCr）
@@ -495,8 +555,10 @@
     mode: 'pick',      // 'pick' | 'move'
     addMode: false, maskView: false, comparing: false, picking: false, busy: false,
     view: { s: 1, tx: 0, ty: 0 }, fit: true,
-    history: [],      // [{p: PNG blob 的 Promise, steps: 当时已应用的步数}]
-    steps: 0          // 当前画面里已烘焙的替换步数（重置是否可点看它）
+    ops: [],          // 已应用的步骤：{samples, target, tol, feather, light} 或 {reset: true}
+    snapshots: [],    // 每一步之前的全分辨率画面（PNG blob 的 Promise），撤销用
+    srcDirty: false,  // 亮度上限改过、全分辨率结果还没重算
+    baseDirty: true   // 预览基图需要重建
   };
 
   /* ---------- 元素 ---------- */
@@ -557,14 +619,15 @@
     var im = new Image();
     im.onload = function () {
       URL.revokeObjectURL(url);
-      try { setupImage(im, file.name); }
-      catch (e) { toast('无法处理这张图片：' + (e && e.message ? e.message : e)); }
+      setupImage(im, file.name).catch(function (e) {
+        toast('无法处理这张图片：' + (e && e.message ? e.message : e));
+      });
     };
     im.onerror = function () { URL.revokeObjectURL(url); toast('无法解码这张图片'); };
     im.src = url;
   }
 
-  function setupImage(im, name) {
+  async function setupImage(im, name) {
     var ow = im.naturalWidth, oh = im.naturalHeight;
     if (!ow || !oh) throw new Error('尺寸为空');
     // 像素数超限时等比缩小；EXIF 方向由 <img> 解码时自动应用
@@ -585,32 +648,30 @@
     S.workCv = document.createElement('canvas');
     S.workCv.width = w; S.workCv.height = h;
     S.workCtx = S.workCv.getContext('2d', { willReadFrequently: true });
-    S.origPvCv = null;   // 新图要重建原图预览
-    // 换图 = 回到初始状态
+    // 换图 = 回到初始状态（亮度上限沿用：它是原图的预处理参数）
     S.sample = null; S.extras = []; S.samples = [];
-    S.history = []; S.steps = 0; S.maskView = false; S.addMode = false;
+    S.ops = []; S.snapshots = []; S.maskView = false; S.addMode = false;
+    S.srcDirty = false; S.baseDirty = true;
     btnMask.classList.remove('on'); btnAdd.classList.remove('on');
-    restoreWork(S.orig.data);
-    S.origCv = null;     // 原图全分辨率 canvas 只在建预览时用一次，之后留 ImageData 就够（16MP 省 64MB 常驻）
     meta.textContent = name + ' · ' + ow + '×' + oh + (k < 1 ? ' → ' + w + '×' + h : '');
-    meta.hidden = false; empty.hidden = true; panel.hidden = false;
-    var first = !SW;
+    meta.hidden = false; empty.hidden = true; panel.hidden = true;   // 面板等首帧画面就绪再显示
+    allocPreview();
+    // 当前结果 = 预处理后的原图
+    S.work = new ImageData(await ycutFull(new Uint8ClampedArray(S.orig.data.length)), S.w, S.h);
+    S.workCtx.putImageData(S.work, 0, 0);
+    S.origCv = null;     // 原图全分辨率 canvas 只在建预览时用一次（16MP 省 64MB 常驻）
+    panel.hidden = false;
+    S.fit = true;
     onStageResize();
-    if (first) fitView();
-    updateColors(); updateModeUI(); updateButtons();
+    updateColors(); updateModeUI(); renderPreview();
   }
 
   // 用一份全分辨率像素覆盖当前结果，并重建预览
-  function restoreWork(data) {
-    S.work = new ImageData(new Uint8ClampedArray(data), S.w, S.h);
-    S.workCtx.putImageData(S.work, 0, 0);
-    buildPreview();
-    refreshSamples();
-    renderPreview();
-  }
+
 
   /* ---------- 预览：缩小 → 预计算 YCbCr → 色差图 ---------- */
-  function buildPreview() {
+  // 预览缓冲：按预览尺寸把原图缩小一份（之后亮度上限处理、重放步骤都在这个尺寸上做）
+  function allocPreview() {
     var k = Math.min(1, PREVIEW_MAX / Math.max(S.w, S.h));
     S.pw = Math.max(1, Math.round(S.w * k));
     S.ph = Math.max(1, Math.round(S.h * k));
@@ -620,46 +681,98 @@
     var tctx = tmp.getContext('2d', { willReadFrequently: true });
     tctx.imageSmoothingEnabled = true;
     tctx.imageSmoothingQuality = 'high';
-    tctx.drawImage(S.workCv, 0, 0, pw, ph);
-    S.basePv = tctx.getImageData(0, 0, pw, ph);
+    tctx.drawImage(S.origCv, 0, 0, pw, ph);
+    S.origPv = tctx.getImageData(0, 0, pw, ph);
+    S.origPvCv = document.createElement('canvas');
+    S.origPvCv.width = pw; S.origPvCv.height = ph;
+    S.origPvCv.getContext('2d').drawImage(S.origCv, 0, 0, pw, ph);
     S.baseCv = document.createElement('canvas');
     S.baseCv.width = pw; S.baseCv.height = ph;
-    S.baseCv.getContext('2d').drawImage(S.workCv, 0, 0, pw, ph);
-    if (!S.origPvCv) {   // 原图预览只建一次（换图时 setupImage 会先清掉）
-      S.origPvCv = document.createElement('canvas');
-      S.origPvCv.width = pw; S.origPvCv.height = ph;
-      S.origPvCv.getContext('2d').drawImage(S.origCv, 0, 0, pw, ph);
-    }
     S.maskCv = document.createElement('canvas');
     S.maskCv.width = pw; S.maskCv.height = ph;
-
-    var d = S.basePv.data, ycc = [0, 0, 0];
+    S.srcPv = new ImageData(new Uint8ClampedArray(n * 4), pw, ph);
+    S.basePv = new ImageData(new Uint8ClampedArray(n * 4), pw, ph);
+    S.resPv = new ImageData(new Uint8ClampedArray(n * 4), pw, ph);
     S.pY = new Float32Array(n); S.pCb = new Float32Array(n); S.pCr = new Float32Array(n); S.pC = new Float32Array(n);
+    S.dist = new Float32Array(n); S.near = new Uint8Array(n); S.maskPv = new Uint8Array(n);
+    S.fY = new Float32Array(n); S.fCb = new Float32Array(n); S.fCr = new Float32Array(n); S.fC = new Float32Array(n);
+    S.fDist = new Float32Array(n); S.fNear = new Uint8Array(n);
+    S.srcPvKey = null;
+    S.baseDirty = true;
+    if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; }
+  }
+
+  // 预处理后的原图预览 + 背景白点（亮度上限变了才重算）
+  function ensureSrcPv() {
+    if (S.srcPvKey === S.yCut) return;
+    ycutPass(S.origPv.data, S.srcPv.data, 0, S.pw * S.ph, S.yCut);
+    S.srcPvKey = S.yCut;
+    S.whiteY = whitePointOf(S.srcPv.data);
+  }
+
+  // 预览基图 = 当前结果。全分辨率结果是新的 → 直接缩小（所见即所得）；
+  // 亮度上限刚改、全分辨率还没重算 → 先在预览尺寸上「预处理原图 + 依次重放已应用步骤」
+  function rebuildBasePv() {
+    ensureSrcPv();
+    var n = S.pw * S.ph;
+    if (!S.srcDirty) {
+      var tmp = document.createElement('canvas');
+      tmp.width = S.pw; tmp.height = S.ph;
+      var tctx = tmp.getContext('2d', { willReadFrequently: true });
+      tctx.imageSmoothingEnabled = true;
+      tctx.imageSmoothingQuality = 'high';
+      tctx.drawImage(S.workCv, 0, 0, S.pw, S.ph);
+      S.basePv.data.set(tctx.getImageData(0, 0, S.pw, S.ph).data);
+    } else {
+      S.basePv.data.set(S.srcPv.data);
+      for (var j = 0; j < S.ops.length; j++) {
+        if (S.ops[j].reset) S.basePv.data.set(S.srcPv.data);
+        else replacePass(S.basePv.data, S.fY, S.fCb, S.fCr, S.fC, S.fDist, S.fNear, S.ops[j]);
+      }
+    }
+    S.baseCv.getContext('2d').putImageData(S.basePv, 0, 0);
+    var d = S.basePv.data, ycc = [0, 0, 0];
     for (var i = 0; i < n; i++) {
       yccOf(d[i * 4], d[i * 4 + 1], d[i * 4 + 2], ycc);
       S.pY[i] = ycc[0]; S.pCb[i] = ycc[1]; S.pCr[i] = ycc[2];
       S.pC[i] = Math.sqrt(ycc[1] * ycc[1] + ycc[2] * ycc[2]);
     }
-    S.dist = new Float32Array(n); S.near = new Uint8Array(n); S.maskPv = new Uint8Array(n);
-    S.resPv = new ImageData(new Uint8ClampedArray(d), pw, ph);
-    if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; }
+    S.baseDirty = false;
+    refreshSamples();
   }
 
+  // 在一份预览像素上就地跑一步替换（重放用；全分辨率走 replaceFull，算法是同一套）
+  function replacePass(data, tY, tCb, tCr, tC, dist, near, op) {
+    var n = S.pw * S.ph, ycc = [0, 0, 0];
+    for (var i = 0; i < n; i++) {
+      yccOf(data[i * 4], data[i * 4 + 1], data[i * 4 + 2], ycc);
+      tY[i] = ycc[0]; tCb[i] = ycc[1]; tCr[i] = ycc[2];
+      tC[i] = Math.sqrt(ycc[1] * ycc[1] + ycc[2] * ycc[2]);
+    }
+    var samples = op.samples.map(sampleOf);
+    var xfers = samples.map(function (sm) { return makeXfer(sm, op.target, op.light, S.whiteY); });
+    fillDist(tY, tCb, tCr, tC, data, 0, n, samples, dist, near);
+    blendPass(data, data, 0, n, dist, near, xfers, dmaxOf(op.tol), bandOf(op.feather), null);
+  }
+
+  // 样本列表变化 → 重算色差图
   // 样本列表变化 → 重算色差图
   function refreshSamples() {
     if (!S.work) return;
     S.samples = S.sample ? [sampleOf(S.sample)].concat(S.extras.map(sampleOf)) : [];
-    if (S.samples.length) fillDist(S.pY, S.pCb, S.pCr, S.pC, S.basePv.data, 0, S.pw * S.ph, S.samples, S.dist, S.near, S.yCut);
+    if (S.samples.length) fillDist(S.pY, S.pCb, S.pCr, S.pC, S.basePv.data, 0, S.pw * S.ph, S.samples, S.dist, S.near);
   }
 
   // 预览 = 当前结果 + 未应用的替换
+  // 预览 = 当前结果 + 未应用的替换
   function renderPreview() {
     if (!S.work) return;
+    if (S.baseDirty) rebuildBasePv();
     S.resPv.data.set(S.basePv.data);
     S.selCount = 0;
     if (S.samples.length) {
       S.maskPv.fill(0);
-      var xfers = S.samples.map(function (s) { return makeXfer(s, S.target, S.light); });
+      var xfers = S.samples.map(function (sm) { return makeXfer(sm, S.target, S.light, S.whiteY); });
       S.selCount = blendPass(S.basePv.data, S.resPv.data, 0, S.pw * S.ph, S.dist, S.near, xfers,
                              dmaxOf(S.tol), bandOf(S.feather), S.maskPv);
     }
@@ -870,29 +983,52 @@
   function endPick(commit, p) {
     clearTimeout(armTimer);
     if (S.picking) { S.picking = false; loupe.hidden = true; }
-    if (commit && p) {
-      var q = srcAt(p.x, p.y), d = S.work.data, i = (q.sy * S.w + q.sx) * 4;
-      var color = { r: d[i], g: d[i + 1], b: d[i + 2] };   // 以松手位置为准
-      if (S.addMode && S.sample) {
-        var same = S.samples.some(function (sm) { return sm.r === color.r && sm.g === color.g && sm.b === color.b; });
-        if (!same && S.extras.length < 8) S.extras.push(color);
-        else if (!same) toast('加选最多 8 个');
-      } else {
-        S.sample = color;
-        S.extras = [];
-      }
-      refreshSamples();
-      updateColors();
-      renderPreview();
-    }
+    if (commit && p) commitPick(p);
     drawDisplay();
   }
 
+  // 松手定样：取的是「当前结果」里的颜色（亮度上限刚改过时先等全分辨率结果跟上）
+  async function commitPick(p) {
+    var q = srcAt(p.x, p.y);
+    try {
+      await ensureFull();
+    } catch (e) {
+      toast('处理失败：' + (e && e.message ? e.message : e));
+      return;
+    }
+    var d = S.work.data, i = (q.sy * S.w + q.sx) * 4;
+    var color = { r: d[i], g: d[i + 1], b: d[i + 2] };   // 以松手位置为准
+    if (S.addMode && S.sample) {
+      var same = S.samples.some(function (sm) { return sm.r === color.r && sm.g === color.g && sm.b === color.b; });
+      if (!same && S.extras.length < 8) S.extras.push(color);
+      else if (!same) toast('加选最多 8 个');
+    } else {
+      S.sample = color;
+      S.extras = [];
+    }
+    refreshSamples();
+    updateColors();
+    renderPreview();
+  }
+
   /* ---------- 全分辨率替换（应用 / 保存时跑；按行分块，不占大块临时内存） ---------- */
-  async function replaceFull(srcData) {
-    var list = S.samples;
-    var xfers = list.map(function (s) { return makeXfer(s, S.target, S.light); });
-    var dmax = dmaxOf(S.tol), band = bandOf(S.feather);
+  /* ---------- 全分辨率：亮度上限预处理 / 一步替换（按行分块，让出主线程） ---------- */
+  async function ycutFull(dst) {
+    var w = S.w, rows = Math.max(1, Math.floor(1048576 / w)), since = 0;
+    for (var y0 = 0; y0 < S.h; y0 += rows) {
+      var cnt = w * Math.min(rows, S.h - y0);
+      ycutPass(S.orig.data, dst, y0 * w, cnt, S.yCut);
+      since += cnt;
+      if (since >= 4000000) { since = 0; await tick(); }
+    }
+    return dst;
+  }
+
+  // 对一份全分辨率像素跑一步替换，返回新数组（按行分块，不占大块临时内存）
+  async function replaceFull(srcData, op) {
+    var list = op.samples.map(sampleOf);
+    var xfers = list.map(function (sm) { return makeXfer(sm, op.target, op.light, S.whiteY); });
+    var dmax = dmaxOf(op.tol), band = bandOf(op.feather);
     var out = new Uint8ClampedArray(srcData.length);
     out.set(srcData);
     var w = S.w, rows = Math.max(1, Math.floor(262144 / w)), n = w * rows;
@@ -907,7 +1043,7 @@
         tY[i] = ycc[0]; tCb[i] = ycc[1]; tCr[i] = ycc[2];
         tC[i] = Math.sqrt(ycc[1] * ycc[1] + ycc[2] * ycc[2]);
       }
-      fillDist(tY, tCb, tCr, tC, srcData, i0, cnt, list, dist, near, S.yCut);
+      fillDist(tY, tCb, tCr, tC, srcData, i0, cnt, list, dist, near);
       blendPass(srcData, out, i0, cnt, dist, near, xfers, dmax, band, null);
       since += cnt;
       if (since >= 2000000) { since = 0; await tick(); }   // 让出主线程，界面不卡死
@@ -917,20 +1053,36 @@
 
   function afterFullResUpdate() {
     S.workCtx.putImageData(S.work, 0, 0);
-    buildPreview();
-    refreshSamples();
+    S.baseDirty = true;
     renderPreview();
   }
 
-  // 撤销用：把当前结果压成 PNG 存起来（每步十几 MB 的原图常驻内存吃不消）
-  function snapshot() {
-    return new Promise(function (resolve) {
-      S.workCv.toBlob(function (b) { resolve(b); }, 'image/png');
-    });
+  // 撤销快照：把一份全分辨率像素压成 PNG（每步十几 MB 的原图常驻内存吃不消）
+  function pngOf(data) {
+    var c = document.createElement('canvas');
+    c.width = S.w; c.height = S.h;
+    c.getContext('2d').putImageData(new ImageData(data, S.w, S.h), 0, 0);
+    return new Promise(function (resolve) { c.toBlob(function (b) { resolve(b); }, 'image/png'); });
   }
-  function pushHistory(p, steps) {
-    S.history.push({ p: p, steps: steps });
-    if (S.history.length > HISTORY_MAX) S.history.shift();
+
+  // 当前待应用的替换 → 一步操作（应用时存进 S.ops，改亮度上限后按它重放）
+  function pendingOp() {
+    return {
+      samples: [S.sample].concat(S.extras).map(function (c) { return { r: c.r, g: c.g, b: c.b }; }),
+      target: { r: S.target.r, g: S.target.g, b: S.target.b },
+      tol: S.tol, feather: S.feather, light: S.light
+    };
+  }
+  // 最近一次重置之后应用了几步
+  function countSteps() {
+    var n = 0;
+    for (var i = 0; i < S.ops.length; i++) n = S.ops[i].reset ? 0 : n + 1;
+    return n;
+  }
+  function pushOp(op) {
+    S.snapshots.push(pngOf(S.work.data));   // 这一步之前的状态，留给撤销
+    S.ops.push(op);
+    if (S.ops.length > HISTORY_MAX) { S.ops.shift(); S.snapshots.shift(); }
   }
   // 应用 / 重置后清掉选区：画面即「当前结果」本身，再按撤销才看得出回退
   function clearSelection() {
@@ -939,15 +1091,51 @@
     updateColors();
   }
 
+  /* ---------- 亮度上限是原图的预处理：改了它，全分辨率结果 = 新的预处理原图 + 重放已应用步骤 ---------- */
+  var rebuildToken = 0, rebuilding = null, yCutTimer = 0;
+  function scheduleFullRebuild() {   // 拖完滑杆 350ms 后再把全分辨率结果补上（拖动中只有预览在变）
+    clearTimeout(yCutTimer);
+    yCutTimer = setTimeout(function () {
+      ensureFull().catch(function (e) { toast('亮度上限处理失败：' + (e && e.message ? e.message : e)); });
+    }, 350);
+  }
+  async function rebuildFull() {
+    var token = ++rebuildToken;
+    var src = await ycutFull(new Uint8ClampedArray(S.orig.data.length));
+    var work = new Uint8ClampedArray(src), snaps = [];
+    for (var j = 0; j < S.ops.length; j++) {
+      snaps.push(pngOf(work));
+      if (token !== rebuildToken) return;   // 期间亮度上限又变了，这一轮作废
+      work = S.ops[j].reset ? new Uint8ClampedArray(src) : await replaceFull(work, S.ops[j]);
+    }
+    if (token !== rebuildToken) return;
+    S.snapshots = snaps;
+    S.work = new ImageData(work, S.w, S.h);
+    S.srcDirty = false;
+    afterFullResUpdate();
+  }
+  // 取色 / 应用 / 保存 / 撤销前调用：保证全分辨率结果与当前亮度上限一致
+  async function ensureFull() {
+    while (S.srcDirty && S.work) {
+      if (rebuilding) { await rebuilding; continue; }
+      rebuilding = (async function () {
+        var own = !S.busy && S.ops.length > 0;   // 有已应用的步骤时重放较慢，给个忙碌提示
+        if (own) { setBusy(true, '正在按新的亮度上限重算…'); await nextFrame(); }
+        try { await rebuildFull(); } finally { if (own) setBusy(false); }
+      })();
+      try { await rebuilding; } finally { rebuilding = null; }
+    }
+  }
+
   async function applyReplacement() {
     if (!S.sample || !S.selCount || S.busy) return;
     setBusy(true, '正在应用…');
     await nextFrame();
     try {
-      var snap = snapshot();
-      S.work = new ImageData(await replaceFull(S.work.data), S.w, S.h);
-      pushHistory(snap, S.steps);
-      S.steps++;
+      await ensureFull();
+      var op = pendingOp();
+      pushOp(op);
+      S.work = new ImageData(await replaceFull(S.work.data, op), S.w, S.h);
       clearSelection();
       afterFullResUpdate();
       toast('已应用，可继续取下一种颜色');
@@ -959,19 +1147,21 @@
   }
 
   async function undoLast() {
-    var entry = S.history.pop();
-    if (!entry || S.busy) return;
+    if (!S.ops.length || S.busy) return;
     setBusy(true, '正在撤销…');
     await nextFrame();
     try {
-      var bmp = await createImageBitmap(await entry.p);
+      await ensureFull();                    // 快照是按当前亮度上限重放出来的
+      S.ops.pop();
+      var blob = await S.snapshots.pop();
+      if (!blob) throw new Error('快照为空');
+      var bmp = await createImageBitmap(blob);
       var c = document.createElement('canvas');
       c.width = S.w; c.height = S.h;
       var ctx = c.getContext('2d', { willReadFrequently: true });
       ctx.drawImage(bmp, 0, 0);
       bmp.close();
       S.work = ctx.getImageData(0, 0, S.w, S.h);
-      S.steps = entry.steps;
       afterFullResUpdate();
     } catch (e) {
       toast('撤销失败：' + (e && e.message ? e.message : e));
@@ -981,13 +1171,13 @@
   }
 
   async function resetAll() {
-    if (!S.work || S.busy || (!S.steps && !S.sample)) return;
+    if (!S.work || S.busy || (!countSteps() && !S.sample)) return;
     setBusy(true, '正在重置…');
     await nextFrame();
     try {
-      pushHistory(snapshot(), S.steps);
-      S.work = new ImageData(new Uint8ClampedArray(S.orig.data), S.w, S.h);
-      S.steps = 0;
+      await ensureFull();
+      pushOp({ reset: true });
+      S.work = new ImageData(await ycutFull(new Uint8ClampedArray(S.orig.data.length)), S.w, S.h);   // 回到预处理后的原图
       clearSelection();
       afterFullResUpdate();
     } finally {
@@ -1023,8 +1213,9 @@
     setBusy(true, '正在导出…');
     await nextFrame();
     try {
+      await ensureFull();
       var data = S.work.data;
-      if (S.sample && S.selCount) data = await replaceFull(data);   // 还有没应用的替换也一起导出
+      if (S.sample && S.selCount) data = await replaceFull(data, pendingOp());   // 还有没应用的替换也一起导出
       var c = document.createElement('canvas');
       c.width = S.w; c.height = S.h;
       c.getContext('2d').putImageData(new ImageData(data, S.w, S.h), 0, 0);
@@ -1190,9 +1381,9 @@
   }
   function updateButtons() {
     var loaded = !!S.work;
-    btnUndo.disabled = !loaded || !S.history.length || S.busy;
+    btnUndo.disabled = !loaded || !S.ops.length || S.busy;
     btnSave.disabled = !loaded || S.busy;
-    btnReset.disabled = !loaded || S.busy || (!S.steps && !S.sample);   // 没烘焙过也没取样 = 没东西可重置
+    btnReset.disabled = !loaded || S.busy || (!countSteps() && !S.sample);   // 没烘焙过也没取样 = 没东西可重置
     btnCompare.disabled = !loaded;
     btnFit.disabled = !loaded;
     btnApply.disabled = !loaded || !S.sample || !S.selCount || S.busy;
@@ -1211,7 +1402,13 @@
 
   function setParam(key, value) {
     S[key] = value;
-    if (key === 'yCut') refreshSamples();   // 亮度上限作用在色差图上，要先重算
+    if (key === 'yCut') {
+      // 亮度上限是对原图的预处理：预览立刻按「预处理原图 + 重放已应用步骤」重画，
+      // 全分辨率结果等拖完滑杆再补（见 scheduleFullRebuild）
+      S.srcDirty = true;
+      S.baseDirty = true;
+      scheduleFullRebuild();
+    }
     updateModeUI();
     requestRender();
     persist();
@@ -1283,8 +1480,9 @@
       return {
         loaded: !!S.work, name: S.name, w: S.w, h: S.h, pw: S.pw, ph: S.ph,
         sample: S.sample ? hexOf(S.sample) : null, extras: S.extras.map(hexOf), target: hexOf(S.target),
-        tol: S.tol, feather: S.feather, light: S.light, yCut: S.yCut, steps: S.steps, selCount: S.selCount,
-        historyLen: S.history.length, maskView: S.maskView, mode: S.mode, addMode: S.addMode,
+        tol: S.tol, feather: S.feather, light: S.light, yCut: S.yCut, steps: countSteps(), selCount: S.selCount,
+        historyLen: S.ops.length, srcDirty: S.srcDirty, whiteY: S.whiteY,
+        maskView: S.maskView, mode: S.mode, addMode: S.addMode,
         busy: S.busy, view: { s: S.view.s, tx: S.view.tx, ty: S.view.ty }, stage: { w: SW, h: SH }
       };
     },
@@ -1310,9 +1508,8 @@
       return true;
     },
     setParam: function (key, value) {
-      S[key] = value;
-      if (key === 'yCut') refreshSamples();
-      updateModeUI(); renderPreview(); persist();
+      setParam(key, value);
+      renderPreview();     // 测试要同步读结果
     },
     render: renderPreview
   };

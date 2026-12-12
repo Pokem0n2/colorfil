@@ -94,6 +94,17 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
     });
   }
   const savedPx = (x, y) => page.evaluate(([a, b]) => window.__dec(a, b), [x, y]);
+  // 导出图的整幅指纹（FNV-1a）：两次导出是否逐字节相同
+  const savedDigest = () => page.evaluate(async () => {
+    const b64 = window.__saved.chunks.join(''), bin = atob(b64), bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const im = new Image(); im.src = 'data:image/png;base64,' + b64; await im.decode();
+    const c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight;
+    const g = c.getContext('2d'); g.drawImage(im, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data; let h = 2166136261;
+    for (let i = 0; i < d.length; i++) { h ^= d[i]; h = Math.imul(h, 16777619); }
+    return c.width + 'x' + c.height + ':' + (h >>> 0).toString(16);
+  });
 
   // ================= 空状态 =================
   await page.goto(PAGE);
@@ -332,35 +343,129 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
   const toast2 = await page.locator('#toast').textContent();
   check('复制：点 HEX 胶囊复制（execCommand 或原生桥），点色块只开浮层', toast2.indexOf('#FFD600') >= 0 && openedBySwatch, toast2);
 
-  // ================= 亮度上限（Y_cut）：JPEG 色度渗色 =================
+  // ================= 亮度上限（Y_cut）：原图的预处理 → 再叠加取色替换 =================
+  // 两段式：原图 → [亮度上限预处理] → 处理后的图 → [取样 / 容差 / 羽化 / 明度 / 替换（可多步）]
   await loadFixture('ink.png');
   s = await st();
   check('亮度上限：换图后仍是关闭', s.yCut === 255 && (await page.locator('#vYcut').textContent()) === '关');
   const inkPt = [205, 50], haloPt = [205, 63], printPt = [125, 256], gridPt = [250, 150];
-  const haloOrig = await cpx(haloPt[0], haloPt[1]), printOrig = await cpx(printPt[0], printPt[1]), gridOrig = await cpx(gridPt[0], gridPt[1]);
-  check('夹具：渗色带亮度≈纸（>225）只带一点红色度，印刷黑字与格线各有其色',
-    haloOrig[0] > 240 && Math.round(0.299 * haloOrig[0] + 0.587 * haloOrig[1] + 0.114 * haloOrig[2]) > 225 && printOrig[0] < 40 && gridOrig[0] - gridOrig[2] > 15,
+  const Yof = c => Math.round(0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]);
+  const isGray = (c, tol) => Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]) <= tol;
+  const settled = () => page.waitForFunction(() => { const t = window.__cf.state(); return t.loaded && !t.srcDirty && !t.busy; }, null, { timeout: 30000 });
+  const inkOrig = await cpx(inkPt[0], inkPt[1]), haloOrig = await cpx(haloPt[0], haloPt[1]);
+  const printOrig = await cpx(printPt[0], printPt[1]), gridOrig = await cpx(gridPt[0], gridPt[1]);
+  check('夹具：渗色带亮度≈纸（>225）且带红色度（真实扫描图的中位水平），印刷黑字与近无彩的浅灰格线各有其色',
+    haloOrig[0] > 240 && Yof(haloOrig) > 225 && haloOrig[0] - haloOrig[2] > 25 && printOrig[0] < 40 &&
+    Yof(gridOrig) < Yof([250, 246, 240]) - 12 && gridOrig[0] - gridOrig[2] < 14,
     JSON.stringify([haloOrig, printOrig, gridOrig]));
+
+  // ---- 关闭时：渗色带颜色上像墨，容差 45 下连它一起替换（色雾）----
   await pickAt(inkPt[0], inkPt[1]);
   await setP('tol', 45);
-  const haloNoCut = await px(haloPt[0], haloPt[1]);
+  const selNoCut = (await st()).selCount, haloNoCut = await px(haloPt[0], haloPt[1]);
   check('亮度上限关闭 + 容差 45：渗色带被当成墨一起替换（色雾）', !near(haloNoCut, haloOrig, 6), JSON.stringify([haloOrig, haloNoCut]));
-  await setRange('#rYcut', 210);   // 真实滑杆事件
-  s = await st();
-  check('亮度上限拉到 210：渗色带逐字节不动（雾消失）', s.yCut === 210 && same(await px(haloPt[0], haloPt[1]), haloOrig) && (await page.locator('#vYcut').textContent()) === '210');
-  check('亮度上限 210：墨条本体照常替换', near(await px(inkPt[0], inkPt[1]), [255, 214, 0, 255], 1), JSON.stringify(await px(inkPt[0], inkPt[1])));
-  check('亮度上限 210：印刷黑字与格线不受影响', same(await px(printPt[0], printPt[1]), printOrig) && same(await px(gridPt[0], gridPt[1]), gridOrig));
-  await setRange('#rYcut', 0);
-  check('亮度上限拉到 0：全部挡掉（无选区、应用禁用、墨条原样）',
-    (await st()).selCount === 0 && await page.locator('#btnApply').isDisabled() && same(await px(inkPt[0], inkPt[1]), await cpx(inkPt[0], inkPt[1])));
+
+  // ---- 拉到 210：先对原图预处理（渗色去色、保留亮度），替换只作用在处理后的图上 ----
   await setRange('#rYcut', 210);
-  await page.waitForTimeout(80);
-  check('拉回 210：选区恢复', (await st()).selCount > 0 && await page.locator('#btnApply').isEnabled());
+  s = await st();
+  const haloPre = await px(haloPt[0], haloPt[1]);
+  check('亮度上限 210：画面 = 预处理后的原图 + 替换——渗色带变成等亮度的灰，不再是黄色雾',
+    s.yCut === 210 && s.steps === 0 && isGray(haloPre, 1) && Math.abs(Yof(haloPre) - Yof(haloOrig)) <= 1 && (await page.locator('#vYcut').textContent()) === '210',
+    JSON.stringify([haloOrig, haloPre]) + ' 亮度 ' + Yof(haloOrig) + ' → ' + Yof(haloPre));
+  check('亮度上限 210：墨条本体照常替换，渗色带不再入选（实选像素变少）',
+    near(await px(inkPt[0], inkPt[1]), [255, 214, 0, 255], 1) && s.selCount > 0 && s.selCount < selNoCut, '实选 ' + selNoCut + ' → ' + s.selCount);
+  check('亮度上限 210：印刷黑字与近无彩的格线不受预处理影响',
+    same(await px(printPt[0], printPt[1]), printOrig) && same(await px(gridPt[0], gridPt[1]), gridOrig));
+  check('刚拖完滑杆：预览已更新，全分辨率结果标记为待重算', s.srcDirty === true);
+  await settled();
+  const haloC = await cpx(haloPt[0], haloPt[1]);
+  check('松手 350ms 后全分辨率跟上：当前结果 = 预处理后的原图（渗色带灰、墨条原色、黑字与格线原样），与预览一致',
+    isGray(haloC, 1) && near(haloC, haloPre, 1) && same(await cpx(inkPt[0], inkPt[1]), inkOrig) &&
+    same(await cpx(gridPt[0], gridPt[1]), gridOrig) && same(await cpx(printPt[0], printPt[1]), printOrig),
+    JSON.stringify([haloC, await cpx(inkPt[0], inkPt[1])]));
+
+  // ---- 取样读的是处理后的图 ----
+  await pickAt(haloPt[0], haloPt[1]);
+  s = await st();
+  check('亮度上限处理后取样：在渗色带上取到的是去色后的灰；红色墨条相对灰样本很远，不会被改',
+    s.sample === hex({ r: haloC[0], g: haloC[1], b: haloC[2] }) && same(await px(inkPt[0], inkPt[1]), inkOrig), s.sample);
+
+  // ---- 亮度上限 0：有颜色的像素全部去色（连墨条本身），红色样本的选区随之消失 ----
+  await pickAt(inkPt[0], inkPt[1]);
+  const sel210 = (await st()).selCount;
+  await setRange('#rYcut', 0);
+  const inkAt0 = await px(inkPt[0], inkPt[1]);
+  check('亮度上限 0：有颜色的像素全部去色（墨条也变成等亮度的灰）→ 红色样本选不中任何像素，应用禁用',
+    (await st()).selCount === 0 && await page.locator('#btnApply').isDisabled() && isGray(inkAt0, 1) && Math.abs(Yof(inkAt0) - Yof(inkOrig)) <= 1,
+    JSON.stringify([inkOrig, inkAt0]));
+  await setRange('#rYcut', 210);
+  check('拉回 210：墨条恢复红色、选区恢复（与之前同一数值）', near(await px(inkPt[0], inkPt[1]), [255, 214, 0, 255], 1) && (await st()).selCount === sel210 && await page.locator('#btnApply').isEnabled());
+  await settled();
+
+  // ---- 关回 255：预处理完全可逆，原图没有被改动 ----
+  await setRange('#rYcut', 255);
+  await settled();
+  check('亮度上限关回 255：渗色带回到原始的粉、墨条原色（预处理没有动原图）', same(await cpx(haloPt[0], haloPt[1]), haloOrig) && same(await cpx(inkPt[0], inkPt[1]), inkOrig));
+
+  // ---- 先替换、后改亮度上限：结果必须等于「先对原图预处理、再叠加替换」----
+  await pickAt(inkPt[0], inkPt[1]);       // 亮度上限关闭：先应用一步（墨条 → 黄，渗色带被连带替换成黄色雾）
   await page.click('#btnApply');
   await page.waitForFunction(() => window.__cf.state().historyLen === 1 && !window.__cf.state().busy, null, { timeout: 30000 });
-  check('应用：全分辨率同样遵守亮度上限（渗色带逐字节不变、墨条已替换）',
-    same(await cpx(haloPt[0], haloPt[1]), haloOrig) && near(await cpx(inkPt[0], inkPt[1]), [255, 214, 0, 255], 2));
+  const haloApplied = await cpx(haloPt[0], haloPt[1]), inkApplied = await cpx(inkPt[0], inkPt[1]);
+  check('第 1 步（亮度上限关闭）：应用后墨条变黄，渗色带被一起替换成黄色雾',
+    near(inkApplied, [255, 214, 0, 255], 2) && !isGray(haloApplied, 6) && !near(haloApplied, haloOrig, 6), JSON.stringify([inkApplied, haloApplied]));
+  await setRange('#rYcut', 210);          // 现在才改亮度上限
+  const haloRe = await px(haloPt[0], haloPt[1]), inkRe = await px(inkPt[0], inkPt[1]);
+  check('先替换、后改亮度上限：渗色带 = 预处理后的灰（不是第 1 步留下的黄色雾，也不是原始的粉），墨条仍是黄色，步骤数不变',
+    isGray(haloRe, 1) && Math.abs(Yof(haloRe) - Yof(haloOrig)) <= 1 && near(inkRe, [255, 214, 0, 255], 1) && (await st()).steps === 1,
+    JSON.stringify([haloRe, inkRe]));
+  await settled();
+  check('…全分辨率重算后与预览一致', near(await cpx(haloPt[0], haloPt[1]), haloRe, 1) && near(await cpx(inkPt[0], inkPt[1]), [255, 214, 0, 255], 2));
+  await page.click('#btnSave');
+  await page.waitForFunction(() => window.__saved.done, null, { timeout: 30000 });
+  await idle();
+  out = await decodeSaved();
+  const digestA = await savedDigest();
+  check('导出（先替换后改亮度上限）：400×300，渗色带是灰、墨条是黄', out.w === 400 && out.h === 300 && isGray(await savedPx(205, 63), 1) && near(await savedPx(205, 50), [255, 214, 0, 255], 2),
+    digestA + ' ' + JSON.stringify([await savedPx(205, 63), await savedPx(205, 50)]));
+
+  // ---- 另一种顺序：先设亮度上限、再应用同一替换 → 与上面逐字节相同 ----
+  await page.click('#btnUndo');
+  await page.waitForFunction(() => window.__cf.state().historyLen === 0 && !window.__cf.state().busy, null, { timeout: 30000 });
+  check('撤销第 1 步：回到预处理后的原图（渗色带灰、墨条原色）', isGray(await cpx(haloPt[0], haloPt[1]), 1) && same(await cpx(inkPt[0], inkPt[1]), inkOrig));
+  await pickAt(inkPt[0], inkPt[1]);
+  await page.click('#btnApply');
+  await page.waitForFunction(() => window.__cf.state().historyLen === 1 && !window.__cf.state().busy, null, { timeout: 30000 });
+  await page.click('#btnSave');
+  await page.waitForFunction(() => window.__saved.done, null, { timeout: 30000 });
+  await idle();
+  const digestB = await savedDigest();
+  check('先设亮度上限再应用 ↔ 先应用再设亮度上限：两次导出逐字节相同', digestA === digestB, digestA + ' / ' + digestB);
+
+  // ---- 再改回去：第 1 步的黄色雾原样回来（操作记录还在，只是换了底图）----
   await setRange('#rYcut', 255);
+  await settled();
+  check('亮度上限改回 255：第 1 步的结果原样回来（黄色雾、黄色墨条，与应用当时逐字节相同）',
+    same(await cpx(haloPt[0], haloPt[1]), haloApplied) && same(await cpx(inkPt[0], inkPt[1]), inkApplied));
+  await page.click('#btnUndo');
+  await page.waitForFunction(() => window.__cf.state().historyLen === 0 && !window.__cf.state().busy, null, { timeout: 30000 });
+  check('撤销：回到原图（渗色带 / 墨条 / 黑字 / 格线逐字节相同）',
+    same(await cpx(haloPt[0], haloPt[1]), haloOrig) && same(await cpx(inkPt[0], inkPt[1]), inkOrig) &&
+    same(await cpx(printPt[0], printPt[1]), printOrig) && same(await cpx(gridPt[0], gridPt[1]), gridOrig));
+
+  // ---- 改完亮度上限立刻取色：必须读到重算后的全分辨率结果 ----
+  await pickAt(inkPt[0], inkPt[1]);
+  await page.click('#btnApply');
+  await page.waitForFunction(() => window.__cf.state().historyLen === 1 && !window.__cf.state().busy, null, { timeout: 30000 });
+  await setRange('#rYcut', 210);
+  await pickAt(haloPt[0], haloPt[1]);     // 不等 350ms 防抖，直接在渗色带上取色
+  s = await st();
+  const haloNow = await cpx(haloPt[0], haloPt[1]);
+  check('改完亮度上限立刻取色：取到的是重算后的结果（渗色带的灰），不是旧结果里的黄色雾',
+    isGray(haloNow, 1) && s.sample === hex({ r: haloNow[0], g: haloNow[1], b: haloNow[2] }) && s.srcDirty === false,
+    s.sample + ' / 当前结果 ' + JSON.stringify(haloNow));
+  await setRange('#rYcut', 255);
+  await settled();
   check('亮度上限拉满 = 关闭（显示「关」）', (await st()).yCut === 255 && (await page.locator('#vYcut').textContent()) === '关');
   await setP('tol', 35);
 
@@ -467,7 +572,9 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
 
   // ================= 小屏竖屏布局 =================
   await page.setViewportSize({ width: 360, height: 740 });
-  await page.waitForFunction(() => { const s = window.__cf.state(); return s.stage.w > s.stage.h; }, null, { timeout: 10000 });
+  // 等 resize 回调按新视口重算：小屏竖屏下面板在底部，stage 宽 = 360、高 ≥ 320（横屏时是 544×346）
+  // （旧断言写的是 w > h，只有在回调还没跑、读到横屏旧值的瞬间才成立——赢了竞态才算过）
+  await page.waitForFunction(() => { const s = window.__cf.state(); return s.stage.w <= 360 && s.stage.h >= 320; }, null, { timeout: 10000 });
   await page.waitForTimeout(120);
   const sp = await page.evaluate(() => {
     const r = id => document.getElementById(id).getBoundingClientRect();
