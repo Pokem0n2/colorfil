@@ -111,6 +111,9 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
   await page.waitForFunction(() => !!window.__cf);
   check('空状态：选择图片按钮可见、参数面板隐藏', await page.locator('#pickBtn').isVisible() && await page.locator('#panel').isHidden());
   check('空状态：保存 / 应用不可点', await page.locator('#btnSave').isDisabled() && await page.locator('#btnApply').isDisabled());
+  const cornerId = () => page.evaluate(() => { const r = document.getElementById('stage').getBoundingClientRect(); return document.elementFromPoint(r.x + 20, r.y + 20).id; });
+  check('空状态：放大镜不显示，画布区左上角没有残留的黑色圆和色值条', await page.locator('#loupe').isHidden() && (await cornerId()) === 'empty',
+    '左上角命中的元素 #' + (await cornerId()));
   await page.screenshot({ path: path.join(TMP, 'shot-empty.png') });
 
   // ================= 载入已知色块图 =================
@@ -118,8 +121,9 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
   let s = await st();
   check('载入：尺寸与预览尺寸正确', s.w === 600 && s.h === 400 && s.pw === 600 && s.ph === 400, JSON.stringify([s.w, s.h, s.pw, s.ph]));
   check('载入：面板显示、空态隐藏', await page.locator('#panel').isVisible() && await page.locator('#empty').isHidden());
-  const metaText = await page.locator('#meta').textContent();
-  check('载入：文件信息 = 文件名 + 尺寸', metaText === 'basic.png · 600×400', metaText);
+  check('载入：左上角不再显示文件名和尺寸（信息条已移除，放大镜也未出现）',
+    (await page.$('#meta')) === null && await page.locator('#loupe').isHidden() && ['cv', 'stage'].indexOf(await cornerId()) >= 0,
+    '信息条元素 ' + (await page.$('#meta') ? '还在' : '已无') + '，左上角命中的元素 #' + (await cornerId()));
   const cvBox = await page.locator('#cv').boundingBox(), stBox = await page.locator('#stage').boundingBox();
   check('载入：适应窗口（图像居中且不出画布区）',
     cvBox.width <= stBox.width + 0.5 && cvBox.height <= stBox.height + 0.5 &&
@@ -131,6 +135,8 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
   const wa0 = (await page.locator('#btnApply').boundingBox()).width, wr0 = (await page.locator('#btnReset').boundingBox()).width;
   check('应用与重置等宽', Math.abs(wa0 - wr0) <= 0.5, wa0.toFixed(1) + ' / ' + wr0.toFixed(1));
   const sliders = await page.evaluate(() => ['rTol', 'rFeather', 'rLight', 'rYcut'].map(id => { const r = document.getElementById(id).getBoundingClientRect(); return [Math.round(r.left * 10) / 10, Math.round(r.width * 10) / 10]; }));
+  const slOrder = await page.evaluate(() => Array.from(document.querySelectorAll('#panel .sl')).map(l => [l.querySelector('span').textContent, l.querySelector('input').id]));
+  check('滑杆顺序：限亮 → 容差 → 羽化 → 明度（「限亮」在容差上方）', JSON.stringify(slOrder) === JSON.stringify([['限亮', 'rYcut'], ['容差', 'rTol'], ['羽化', 'rFeather'], ['明度', 'rLight']]), JSON.stringify(slOrder));
   check('四行滑杆左缘对齐、等宽', sliders.every(a => Math.abs(a[0] - sliders[0][0]) <= 0.5 && Math.abs(a[1] - sliders[0][1]) <= 0.5), JSON.stringify(sliders));
   check('亮度上限：默认关闭（显示「关」）', s.yCut === 255 && (await page.locator('#vYcut').textContent()) === '关');
 
@@ -343,7 +349,7 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
   const toast2 = await page.locator('#toast').textContent();
   check('复制：点 HEX 胶囊复制（execCommand 或原生桥），点色块只开浮层', toast2.indexOf('#FFD600') >= 0 && openedBySwatch, toast2);
 
-  // ================= 亮度上限（Y_cut）：原图的预处理 → 再叠加取色替换 =================
+  // ================= 限亮（亮度上限 Y_cut）：原图的预处理 → 再叠加取色替换 =================
   // 两段式：原图 → [亮度上限预处理] → 处理后的图 → [取样 / 容差 / 羽化 / 明度 / 替换（可多步）]
   await loadFixture('ink.png');
   s = await st();
@@ -489,7 +495,8 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
   s = await st();
   check('超大图：2000 万像素缩到 1600 万以内且比例不变', s.w * s.h <= 16000000 && s.w * s.h > 15900000 && Math.abs(s.w / s.h - 1.25) < 0.01 && s.pw === 1440,
     s.w + '×' + s.h + ' = ' + (s.w * s.h / 1e6).toFixed(2) + 'MP，预览 ' + s.pw + '×' + s.ph + '，载入 ' + loadMs + 'ms');
-  check('超大图：信息栏注明已缩小', (await page.locator('#meta').textContent()).indexOf('→') > 0, await page.locator('#meta').textContent());
+  check('超大图：载入时短暂提示已缩小（不常驻左上角）', (await page.locator('#toast').textContent()).indexOf('4472×3577') >= 0 && (await page.$('#meta')) === null,
+    await page.locator('#toast').textContent());
   await pickAt(Math.round(s.w / 2), Math.round(s.h / 2));
   const pickBig = Date.now();
   await page.evaluate(() => window.__cf.setTarget('#00ff00'));

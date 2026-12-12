@@ -65,14 +65,6 @@
   }
   #cv { position: absolute; left: 0; top: 0; transform-origin: 0 0; display: block; touch-action: none; }
   #cv.pixels { image-rendering: pixelated; }
-  #meta {
-    position: absolute; left: 8px; top: 8px; max-width: calc(100% - 16px);
-    padding: 3px 8px; border-radius: 6px;
-    background: rgba(255,253,248,0.9); color: var(--muted);
-    font: 11px/1.4 var(--mono);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    pointer-events: none;
-  }
   #empty { position: absolute; left: 0; top: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; }
   #pickBtn {
     height: 46px; padding: 0 28px; border: none; border-radius: 10px;
@@ -129,7 +121,7 @@
   .chips { flex: none; display: flex; flex-direction: column; flex-wrap: wrap; gap: 3px; max-height: 30px; }
   .chip { width: 12px; height: 12px; border-radius: 3px; box-shadow: 0 0 0 1px var(--border); }
   .sl { display: flex; align-items: center; gap: 8px; min-width: 0; }
-  .sl > span:first-child { flex: none; width: 48px; font-size: 12px; color: var(--muted); }   /* 容下「亮度上限」四字，四行滑杆左缘对齐 */
+  .sl > span:first-child { flex: none; width: 30px; font-size: 12px; color: var(--muted); }   /* 四个标签都是两字，四行滑杆左缘对齐 */
   .sl input[type="range"] { flex: 1 1 0; min-width: 0; width: auto; height: 24px; accent-color: var(--accent); }
   .sl .v { flex: none; width: 34px; text-align: right; font: 12px var(--mono); color: var(--text); }
   #btnApply { flex: 1 1 0; height: 38px; font-size: 14px; }   /* 与重置等宽 */
@@ -203,8 +195,7 @@
 <div id="main">
   <main id="stage">
     <canvas id="cv"></canvas>
-    <div id="meta" hidden></div>
-    <div id="loupe"><canvas id="loupeCv"></canvas><span id="loupeHex"></span></div>
+    <div id="loupe" hidden><canvas id="loupeCv"></canvas><span id="loupeHex"></span></div>
     <div id="empty"><button id="pickBtn">选择图片</button></div>
   </main>
 
@@ -234,10 +225,10 @@
       </div>
     </div>
 
+    <label class="sl"><span>限亮</span><input type="range" id="rYcut" min="0" max="255" value="255"><span class="v" id="vYcut">关</span></label>
     <label class="sl"><span>容差</span><input type="range" id="rTol" min="0" max="100" value="35"><span class="v" id="vTol">35</span></label>
     <label class="sl"><span>羽化</span><input type="range" id="rFeather" min="0" max="100" value="20"><span class="v" id="vFeather">20</span></label>
     <label class="sl"><span>明度</span><input type="range" id="rLight" min="-100" max="100" value="0"><span class="v" id="vLight">0</span></label>
-    <label class="sl"><span>亮度上限</span><input type="range" id="rYcut" min="0" max="255" value="255"><span class="v" id="vYcut">关</span></label>
 
     <div class="row">
       <button class="tbtn primary" id="btnApply" disabled>应用</button>
@@ -260,14 +251,14 @@
 
 <script>
 "use strict";
-/* Colorfil v0.3.1 — 取色替换（离线单文件）
+/* Colorfil v0.3.2 — 取色替换（离线单文件）
    流程：吸管取样 → 按「色差」圈出选区（容差 / 羽化）→ 把选区里的颜色换成目标色，
    保留原有明暗与纹理 → 可多步「应用」叠加 → 导出 PNG。
    颜色空间：选区与替换都在 YCbCr（BT.601）里做，亮度 Y 与色度 (Cb, Cr) 分离，
    替换时把色度向量转到目标色相并缩放、亮度按映射对齐目标明度，阴影高光自然保留。
    显示用缩小的预览图实时算，「应用 / 保存」时再对全分辨率原图跑同一套算法。
    两段式：原图 → [亮度上限预处理] → 处理后的图 → [取样 / 容差 / 羽化 / 明度 / 替换（可多步）]。
-   「亮度上限」（Y_cut）是原图自己的预处理，与取了什么色、换成什么色无关：亮度不低于上限的
+   「限亮」（亮度上限，Y_cut）是原图自己的预处理，与取了什么色、换成什么色无关：亮度不低于上限的
    有彩色像素去掉颜色、保留亮度——JPEG 色度渗色会把笔画周围的纸面染上一点颜色，这些像素
    「只有颜色、没有墨」。改了亮度上限，已应用的替换步骤会在新的预处理图上重放一遍。 */
 
@@ -561,12 +552,13 @@
     view: { s: 1, tx: 0, ty: 0 }, fit: true,
     ops: [],          // 已应用的步骤：{samples, target, tol, feather, light} 或 {reset: true}
     snapshots: [],    // 每一步之前的全分辨率画面（PNG blob 的 Promise），撤销用
+    loading: false,   // 新图载入中（文件名 / 尺寸已换成新图，S.work 还是上一张的结果）
     srcDirty: false,  // 亮度上限改过、全分辨率结果还没重算
     baseDirty: true   // 预览基图需要重建
   };
 
   /* ---------- 元素 ---------- */
-  var stage = $('stage'), cv = $('cv'), meta = $('meta'), empty = $('empty'), pickBtn = $('pickBtn');
+  var stage = $('stage'), cv = $('cv'), empty = $('empty'), pickBtn = $('pickBtn');
   var loupe = $('loupe'), loupeCv = $('loupeCv'), loupeHex = $('loupeHex');
   var panel = $('panel'), fileInput = $('file');
   var segMode = $('segMode'), btnAdd = $('btnAdd'), btnMask = $('btnMask'), btnCompare = $('btnCompare'), btnFit = $('btnFit');
@@ -632,45 +624,50 @@
   }
 
   async function setupImage(im, name) {
-    var ow = im.naturalWidth, oh = im.naturalHeight;
-    if (!ow || !oh) throw new Error('尺寸为空');
-    // 像素数超限时等比缩小；EXIF 方向由 <img> 解码时自动应用
-    var k = Math.min(1, Math.sqrt(MAX_PIXELS / (ow * oh)));
-    var w = Math.max(1, Math.floor(ow * k)), h = Math.max(1, Math.floor(oh * k));
-    var c = document.createElement('canvas');
-    c.width = w; c.height = h;
-    var ctx = c.getContext('2d', { willReadFrequently: true });
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(im, 0, 0, w, h);
-    S.name = name || '';
-    S.ow = ow; S.oh = oh; S.w = w; S.h = h;
-    S.orig = ctx.getImageData(0, 0, w, h);
-    S.origCv = document.createElement('canvas');
-    S.origCv.width = w; S.origCv.height = h;
-    S.origCv.getContext('2d').putImageData(S.orig, 0, 0);
-    S.workCv = document.createElement('canvas');
-    S.workCv.width = w; S.workCv.height = h;
-    S.workCtx = S.workCv.getContext('2d', { willReadFrequently: true });
-    // 换图 = 回到初始状态（亮度上限沿用：它是原图的预处理参数）
-    S.sample = null; S.extras = []; S.samples = [];
-    S.ops = []; S.snapshots = []; S.maskView = false; S.addMode = false;
-    S.srcDirty = false; S.baseDirty = true;
-    btnMask.classList.remove('on'); btnAdd.classList.remove('on');
-    meta.textContent = name + ' · ' + ow + '×' + oh + (k < 1 ? ' → ' + w + '×' + h : '');
-    meta.hidden = false; empty.hidden = true; panel.hidden = true;   // 面板等首帧画面就绪再显示
-    allocPreview();
-    // 当前结果 = 预处理后的原图
-    S.work = new ImageData(await ycutFull(new Uint8ClampedArray(S.orig.data.length)), S.w, S.h);
-    S.workCtx.putImageData(S.work, 0, 0);
-    S.origCv = null;     // 原图全分辨率 canvas 只在建预览时用一次（16MP 省 64MB 常驻）
-    panel.hidden = false;
-    S.fit = true;
-    onStageResize();
-    updateColors(); updateModeUI(); renderPreview();
+    S.loading = true;            // 新图还在解码 / 预处理：此时 S.work 仍是上一张的结果，不能当作就绪
+    updateButtons();
+    try {
+      var ow = im.naturalWidth, oh = im.naturalHeight;
+      if (!ow || !oh) throw new Error('尺寸为空');
+      // 像素数超限时等比缩小；EXIF 方向由 <img> 解码时自动应用
+      var k = Math.min(1, Math.sqrt(MAX_PIXELS / (ow * oh)));
+      var w = Math.max(1, Math.floor(ow * k)), h = Math.max(1, Math.floor(oh * k));
+      var c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      var ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(im, 0, 0, w, h);
+      S.name = name || '';
+      S.ow = ow; S.oh = oh; S.w = w; S.h = h;
+      S.orig = ctx.getImageData(0, 0, w, h);
+      S.origCv = document.createElement('canvas');
+      S.origCv.width = w; S.origCv.height = h;
+      S.origCv.getContext('2d').putImageData(S.orig, 0, 0);
+      S.workCv = document.createElement('canvas');
+      S.workCv.width = w; S.workCv.height = h;
+      S.workCtx = S.workCv.getContext('2d', { willReadFrequently: true });
+      // 换图 = 回到初始状态（亮度上限沿用：它是原图的预处理参数）
+      S.sample = null; S.extras = []; S.samples = [];
+      S.ops = []; S.snapshots = []; S.maskView = false; S.addMode = false;
+      S.srcDirty = false; S.baseDirty = true;
+      btnMask.classList.remove('on'); btnAdd.classList.remove('on');
+      empty.hidden = true; panel.hidden = true;   // 面板等首帧画面就绪再显示（文件名和尺寸不再显示在画面上）
+      allocPreview();
+      // 当前结果 = 预处理后的原图
+      S.work = new ImageData(await ycutFull(new Uint8ClampedArray(S.orig.data.length)), S.w, S.h);
+      S.workCtx.putImageData(S.work, 0, 0);
+      S.origCv = null;     // 原图全分辨率 canvas 只在建预览时用一次（16MP 省 64MB 常驻）
+      panel.hidden = false;
+      S.fit = true;
+      onStageResize();
+      updateColors(); updateModeUI(); renderPreview();
+      if (k < 1) toast('图片超过 1600 万像素，已等比缩小到 ' + w + '×' + h);   // 只在载入时提示一次，不常驻画面
+    } finally {
+      S.loading = false;
+    }
+    updateButtons();
   }
-
-  // 用一份全分辨率像素覆盖当前结果，并重建预览
 
 
   /* ---------- 预览：缩小 → 预计算 YCbCr → 色差图 ---------- */
@@ -871,7 +868,7 @@
   var ptrs = {}, ptrCount = 0, gesture = null;
 
   stage.addEventListener('pointerdown', function (e) {
-    if (!S.work || S.busy) return;
+    if (!S.work || S.busy || S.loading) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
     try { stage.setPointerCapture(e.pointerId); } catch (err) { /* 个别 WebView 不支持，不影响 */ }
@@ -937,7 +934,7 @@
   });
 
   stage.addEventListener('wheel', function (e) {
-    if (!S.work || S.busy) return;
+    if (!S.work || S.busy || S.loading) return;
     e.preventDefault();
     zoomAt(stagePos(e), Math.pow(1.0015, -e.deltaY));
   }, { passive: false });
@@ -1100,7 +1097,7 @@
   function scheduleFullRebuild() {   // 拖完滑杆 350ms 后再把全分辨率结果补上（拖动中只有预览在变）
     clearTimeout(yCutTimer);
     yCutTimer = setTimeout(function () {
-      ensureFull().catch(function (e) { toast('亮度上限处理失败：' + (e && e.message ? e.message : e)); });
+      ensureFull().catch(function (e) { toast('限亮处理失败：' + (e && e.message ? e.message : e)); });
     }, 350);
   }
   async function rebuildFull() {
@@ -1124,7 +1121,7 @@
       if (rebuilding) { await rebuilding; continue; }
       rebuilding = (async function () {
         var own = !S.busy && S.ops.length > 0;   // 有已应用的步骤时重放较慢，给个忙碌提示
-        if (own) { setBusy(true, '正在按新的亮度上限重算…'); await nextFrame(); }
+        if (own) { setBusy(true, '正在按新的限亮值重算…'); await nextFrame(); }
         try { await rebuildFull(); } finally { if (own) setBusy(false); }
       })();
       try { await rebuilding; } finally { rebuilding = null; }
@@ -1384,7 +1381,7 @@
     hexDst.textContent = hexText(S.target);
   }
   function updateButtons() {
-    var loaded = !!S.work;
+    var loaded = !!S.work && !S.loading;
     btnUndo.disabled = !loaded || !S.ops.length || S.busy;
     btnSave.disabled = !loaded || S.busy;
     btnReset.disabled = !loaded || S.busy || (!countSteps() && !S.sample);   // 没烘焙过也没取样 = 没东西可重置
@@ -1482,7 +1479,7 @@
   window.__cf = {
     state: function () {
       return {
-        loaded: !!S.work, name: S.name, w: S.w, h: S.h, pw: S.pw, ph: S.ph,
+        loaded: !!S.work && !S.loading, loading: !!S.loading, name: S.name, w: S.w, h: S.h, pw: S.pw, ph: S.ph,
         sample: S.sample ? hexOf(S.sample) : null, extras: S.extras.map(hexOf), target: hexOf(S.target),
         tol: S.tol, feather: S.feather, light: S.light, yCut: S.yCut, steps: countSteps(), selCount: S.selCount,
         historyLen: S.ops.length, srcDirty: S.srcDirty, whiteY: S.whiteY,
