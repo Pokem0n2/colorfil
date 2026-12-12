@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 矢量前景：吸管（Lucide pipette，ISC）。
+     原图标 24 单位坐标缩放 2.2 倍放进 108dp 画布，斜向全长落在自适应图标
+     66dp 安全圆内，换各种形状的启动器遮罩都不被裁。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="2.2"
+        android:scaleY="2.2"
+        android:translateX="27.6"
+        android:translateY="27.6">
+        <path
+            android:pathData="M12,9 L3.586,17.414 A2,2 0 0,0 3,18.828 L3,20.172 A2,2 0 0,1 2.414,21.586 A2,2 0 0,1 3.828,21 L5.172,21 A2,2 0 0,0 6.586,20.414 L15,12"
+            android:strokeColor="#B45309"
+            android:strokeWidth="2"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"/>
+        <path
+            android:pathData="M18,9 L18.4,9.4 A1,1 0 1,1 15.4,12.4 L11.6,8.6 A1,1 0 1,1 14.6,5.6 L15,6 L18.4,2.6 A1,1 0 1,1 21.4,5.6 Z"
+            android:strokeColor="#B45309"
+            android:strokeWidth="2"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"/>
+        <path
+            android:pathData="M2,22 L2.414,21.586"
+            android:strokeColor="#B45309"
+            android:strokeWidth="2"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"/>
+    </group>
+</vector>

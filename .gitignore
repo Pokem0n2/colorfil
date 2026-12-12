@@ -1,0 +1,11 @@
+apk/build/
+apk/assets/index.html
+tests/tmp/
+tests/fixtures/*.jpg
+*.apk
+*.unsigned.apk
+*.aligned.apk
+*.idsig
+classes.dex
+.DS_Store
+*.log

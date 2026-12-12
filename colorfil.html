@@ -1,0 +1,1291 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<meta name="format-detection" content="telephone=no">
+<title>Colorfil 取色替换</title>
+<style>
+  :root {
+    --bg: #f7f2e9;
+    --panel: #fffdf8;
+    --border: #e3d9c8;
+    --text: #3b342b;
+    --muted: #8d8272;
+    --accent: #b45309;
+    --accent-deep: #93440a;
+    --accent-soft: #f5e5cf;
+    --mono: ui-monospace, "Roboto Mono", "Droid Sans Mono", monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    background: var(--bg); color: var(--text);
+    display: flex; flex-direction: column;
+    height: 100%; height: 100dvh; overflow: hidden;
+    font-size: 14px;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none; -webkit-user-select: none;
+  }
+  button { font-family: inherit; color: inherit; }
+
+  /* ---------- 顶栏 ---------- */
+  #bar {
+    flex: none; display: flex; align-items: center; gap: 6px;
+    height: 44px; padding: 0 8px 0 12px;
+    background: var(--panel); border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 16px; }
+  .brand svg { width: 18px; height: 18px; stroke: var(--accent); }
+  #bar .sp { flex: 1 1 0; min-width: 0; }
+  .tbtn {
+    flex: none; height: 32px; padding: 0 12px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--panel);
+    font-size: 13px; cursor: pointer; white-space: nowrap;
+  }
+  .tbtn:active { background: #f1e9db; }
+  .tbtn:disabled { opacity: 0.35; cursor: default; }
+  .tbtn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .tbtn.primary:active { background: var(--accent-deep); }
+  .tbtn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+
+  /* ---------- 画布区 ---------- */
+  #main { flex: 1 1 0; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+  #stage {
+    position: relative; flex: 1 1 0; min-height: 0; min-width: 0; overflow: hidden;
+    /* 透明像素指示棋盘格 */
+    background-color: #f3ecdf;
+    background-image: linear-gradient(45deg, #e4dac8 25%, transparent 25%, transparent 75%, #e4dac8 75%),
+                      linear-gradient(45deg, #e4dac8 25%, transparent 25%, transparent 75%, #e4dac8 75%);
+    background-size: 16px 16px; background-position: 0 0, 8px 8px;
+    touch-action: none;
+  }
+  #cv { position: absolute; left: 0; top: 0; transform-origin: 0 0; display: block; touch-action: none; }
+  #cv.pixels { image-rendering: pixelated; }
+  #meta {
+    position: absolute; left: 8px; top: 8px; max-width: calc(100% - 16px);
+    padding: 3px 8px; border-radius: 6px;
+    background: rgba(255,253,248,0.9); color: var(--muted);
+    font: 11px/1.4 var(--mono);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    pointer-events: none;
+  }
+  #empty { position: absolute; left: 0; top: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; }
+  #pickBtn {
+    height: 46px; padding: 0 28px; border: none; border-radius: 10px;
+    background: var(--accent); color: #fff; font-size: 16px; font-weight: 600; cursor: pointer;
+  }
+  #pickBtn:active { background: var(--accent-deep); }
+  /* 放大镜：取色时悬浮在手指上方 */
+  #loupe { position: absolute; left: 0; top: 0; width: 116px; z-index: 5; pointer-events: none; }
+  #loupeCv {
+    display: block; width: 116px; height: 116px; border-radius: 50%;
+    border: 2px solid #fff; background: #000;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.28), 0 0 0 1px var(--border);
+  }
+  #loupeHex {
+    display: block; margin: 4px auto 0; padding: 2px 8px; border-radius: 6px;
+    background: rgba(59,52,43,0.9); color: #fff;
+    font: 12px/1.4 var(--mono); letter-spacing: -0.4px; text-align: center;
+  }
+
+  /* ---------- 底部参数面板 ---------- */
+  #panel {
+    flex: none; display: flex; flex-direction: column; gap: 8px;
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+    background: var(--panel); border-top: 1px solid var(--border);
+  }
+  .row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .seg { flex: none; display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .seg button {
+    border: none; background: transparent; padding: 0 12px; height: 30px;
+    font-size: 13px; color: var(--muted); cursor: pointer;
+  }
+  .seg button.on { background: var(--accent); color: #fff; }
+  /* 四个工具按钮成组靠右；面板变窄（横屏 300px）时整组 2×2 换行，不会被裁掉 */
+  .tgroup { flex: 1 1 0; min-width: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+  .cbox {
+    flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 8px;
+    height: 46px; padding: 0 8px; border: 1px solid var(--border); border-radius: 9px;
+    background: var(--panel); cursor: pointer;
+  }
+  .cbox:active { background: #f7f1e6; }
+  .cval:active { background: var(--accent-soft); }
+  .swatch {
+    flex: none; width: 30px; height: 30px; border-radius: 50%;
+    box-shadow: 0 0 0 1px var(--border); background: #ccc;
+  }
+  .swatch.none { background: repeating-linear-gradient(135deg, #fff 0 4px, #e3d9c8 4px 8px); }
+  .ctext { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .clab { font-size: 11px; color: var(--muted); line-height: 1.2; }
+  .cval {
+    align-self: flex-start; padding: 0 6px; border-radius: 6px; background: var(--bg);
+    font: 13px/1.4 var(--mono); letter-spacing: -0.4px; color: var(--text); white-space: nowrap;
+  }
+  .arrow { flex: none; color: var(--muted); }
+  .chips { flex: none; display: flex; flex-direction: column; flex-wrap: wrap; gap: 3px; max-height: 30px; }
+  .chip { width: 12px; height: 12px; border-radius: 3px; box-shadow: 0 0 0 1px var(--border); }
+  .sl { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .sl > span:first-child { flex: none; width: 28px; font-size: 12px; color: var(--muted); }
+  .sl input[type="range"] { flex: 1 1 0; min-width: 0; width: auto; height: 24px; accent-color: var(--accent); }
+  .sl .v { flex: none; width: 34px; text-align: right; font: 12px var(--mono); color: var(--text); }
+  #btnApply { flex: 3 1 0; height: 38px; font-size: 14px; }
+  #btnReset { flex: 2 1 0; height: 38px; }
+
+  /* ---------- 颜色选择浮层 ---------- */
+  #picker {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
+    display: flex; flex-direction: column; gap: 10px;
+    max-height: 94%; max-height: 94dvh; overflow-y: auto;
+    padding: 12px 14px calc(12px + env(safe-area-inset-bottom));
+    background: var(--panel); border-top: 1px solid var(--border);
+    border-radius: 14px 14px 0 0; box-shadow: 0 -6px 24px rgba(0,0,0,0.12);
+  }
+  .pk-head { display: flex; align-items: center; min-height: 32px; }
+  .pk-title { font-size: 14px; font-weight: 600; }
+  #pkDone { margin-left: auto; }
+  #svCv { display: block; width: 100%; height: 180px; border-radius: 10px; touch-action: none; cursor: crosshair; }
+  #hueCv { display: block; width: 100%; height: 26px; border-radius: 13px; touch-action: none; cursor: crosshair; }
+  .pk-row { display: flex; align-items: center; gap: 10px; }
+  #pkHex {
+    flex: 1 1 0; min-width: 0; height: 36px; padding: 0 10px;
+    border: 1px solid var(--border); border-radius: 8px; background: var(--bg);
+    font: 14px var(--mono); color: var(--text); text-transform: uppercase; user-select: text; -webkit-user-select: text;
+  }
+  #pkSw { flex: none; width: 36px; height: 36px; border-radius: 8px; box-shadow: 0 0 0 1px var(--border); }
+  #pkPresets { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
+  .pre { height: 30px; border: none; border-radius: 6px; cursor: pointer; box-shadow: 0 0 0 1px var(--border); }
+
+  /* ---------- 提示与忙碌遮罩 ---------- */
+  #toast {
+    position: fixed; left: 50%; bottom: 34%; transform: translateX(-50%);
+    max-width: 86%; padding: 8px 16px; border-radius: 10px;
+    background: rgba(59,52,43,0.92); color: #fff; font-size: 13px; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; z-index: 80; pointer-events: none;
+    opacity: 0; transition: opacity 0.15s;
+  }
+  #toast.show { opacity: 1; }
+  #busy {
+    position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 90;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(247,242,233,0.6);
+  }
+  #busy .box {
+    padding: 14px 22px; border-radius: 12px;
+    background: var(--panel); border: 1px solid var(--border);
+    box-shadow: 0 4px 18px rgba(0,0,0,0.12); font-size: 14px;
+  }
+
+  /* ---------- 横屏：参数面板收成右侧竖列 ---------- */
+  @media (orientation: landscape) {
+    #main { flex-direction: row; }
+    #panel { flex: none; width: 300px; overflow-y: auto; border-top: none; border-left: 1px solid var(--border); }
+    #picker { left: auto; width: 320px; border-radius: 14px 0 0 0; }
+    #svCv { height: 130px; }
+  }
+</style>
+</head>
+<body>
+
+<header id="bar">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 9-8.414 8.414A2 2 0 0 0 3 18.828v1.344a2 2 0 0 1-.586 1.414A2 2 0 0 1 3.828 21h1.344a2 2 0 0 0 1.414-.586L15 12"/><path d="m18 9 .4.4a1 1 0 1 1-3 3l-3.8-3.8a1 1 0 1 1 3-3l.4.4 3.4-3.4a1 1 0 1 1 3 3z"/><path d="m2 22 .414-.414"/></svg>
+    Colorfil
+  </div>
+  <div class="sp"></div>
+  <button class="tbtn" id="btnUndo" disabled>撤销</button>
+  <button class="tbtn primary" id="btnSave" disabled>保存</button>
+</header>
+
+<div id="main">
+  <main id="stage">
+    <canvas id="cv"></canvas>
+    <div id="meta" hidden></div>
+    <div id="loupe"><canvas id="loupeCv"></canvas><span id="loupeHex"></span></div>
+    <div id="empty"><button id="pickBtn">选择图片</button></div>
+  </main>
+
+  <footer id="panel" hidden>
+    <div class="row">
+      <div class="seg" id="segMode">
+        <button data-mode="pick" class="on">取色</button><button data-mode="move">移动</button>
+      </div>
+      <div class="tgroup">
+        <button class="tbtn" id="btnAdd">加选</button>
+        <button class="tbtn" id="btnMask">选区</button>
+        <button class="tbtn" id="btnCompare">原图</button>
+        <button class="tbtn" id="btnFit">适应</button>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="cbox" id="boxSrc">
+        <span class="swatch none" id="swSrc"></span>
+        <span class="ctext"><span class="clab">原色</span><span class="cval" id="hexSrc">—</span></span>
+        <span class="chips" id="chips"></span>
+      </div>
+      <span class="arrow">→</span>
+      <div class="cbox" id="boxDst">
+        <span class="swatch" id="swDst"></span>
+        <span class="ctext"><span class="clab">替换为</span><span class="cval" id="hexDst">#2196F3</span></span>
+      </div>
+    </div>
+
+    <label class="sl"><span>容差</span><input type="range" id="rTol" min="0" max="100" value="35"><span class="v" id="vTol">35</span></label>
+    <label class="sl"><span>羽化</span><input type="range" id="rFeather" min="0" max="100" value="20"><span class="v" id="vFeather">20</span></label>
+    <label class="sl"><span>明度</span><input type="range" id="rLight" min="-100" max="100" value="0"><span class="v" id="vLight">0</span></label>
+
+    <div class="row">
+      <button class="tbtn primary" id="btnApply" disabled>应用</button>
+      <button class="tbtn" id="btnReset" disabled>重置</button>
+    </div>
+  </footer>
+</div>
+
+<div id="picker" hidden>
+  <div class="pk-head"><span class="pk-title" id="pkTitle">替换为</span><button class="tbtn primary" id="pkDone">完成</button></div>
+  <canvas id="svCv"></canvas>
+  <canvas id="hueCv"></canvas>
+  <div class="pk-row"><input id="pkHex" type="text" maxlength="7" autocomplete="off" spellcheck="false" placeholder="#RRGGBB"><span id="pkSw"></span></div>
+  <div id="pkPresets"></div>
+</div>
+
+<div id="toast"></div>
+<div id="busy" hidden><div class="box" id="busyMsg">正在处理…</div></div>
+<input type="file" id="file" accept="image/*" hidden>
+
+<script>
+"use strict";
+/* Colorfil v0.1.0 — 取色替换（离线单文件）
+   流程：吸管取样 → 按「色差」圈出选区（容差 / 羽化）→ 把选区里的颜色换成目标色，
+   保留原有明暗与纹理 → 可多步「应用」叠加 → 导出 PNG。
+   颜色空间：选区与替换都在 YCbCr（BT.601）里做，亮度 Y 与色度 (Cb, Cr) 分离，
+   替换时把色度向量转到目标色相并缩放、亮度按映射对齐目标明度，阴影高光自然保留。
+   显示用缩小的预览图实时算，「应用 / 保存」时再对全分辨率原图跑同一套算法。 */
+
+(function () {
+  /* ---------- 常量 ---------- */
+  var MAX_PIXELS = 16000000;   // 全分辨率像素上限，超过等比缩小（兼顾手机内存）
+  var PREVIEW_MAX = 1440;      // 预览图长边上限
+  var HISTORY_MAX = 5;         // 撤销步数（每步存一张 PNG，不占常驻内存）
+  var CHUNK = 393216;          // 导出时分块送原生桥的字节数（3 的倍数，base64 不补位）
+  var LS_KEY = 'colorfil.v1';
+  var MIN_S = 0.02, MAX_S = 64;
+
+/*== kernels（纯计算，不碰 DOM；tests/metric.js 抽出这一段单独跑数值校验）==*/
+  var W_CHR = 0.45;      // 色度差权重
+  var W_LUM = 0.22;      // 亮度差权重
+  var ACHRO_BOOST = 0.55; // 样本越接近无彩色，色度差 / 亮度差各加这么多（灰与灰只能靠深浅区分）
+  var HUE_POW = 0.75;    // 色相项的非线性指数（<1 放大小色相差，肤色与粉色高光分得开）
+  var CHROMA_REF = 40;   // 平均色度到此值以上色相项满权重；趋近 0（无彩色）时色相没有意义
+  var D_MAX = 0.8;       // 容差 100 对应的色差
+  var DEFAULT_TOL = 35;  // 默认容差（实测：红衣服暗部到高光全覆盖，肤色 / 白墙 / 橙色不入选）
+  var BASE_D = 0.004;    // 容差 0 也保底选中原色本身（约等于「同色」的容许误差）
+
+  // RGB → YCbCr（BT.601 全范围），结果写进 out[0..2]：Y ∈ [0,255]，Cb/Cr ∈ [-128,127]
+  function yccOf(r, g, b, out) {
+    out[0] = 0.299 * r + 0.587 * g + 0.114 * b;
+    out[1] = -0.168736 * r - 0.331264 * g + 0.5 * b;
+    out[2] = 0.5 * r - 0.418688 * g - 0.081312 * b;
+    return out;
+  }
+
+  // 颜色 → 样本（带 YCbCr 与色度长度）
+  function sampleOf(c) {
+    var y = yccOf(c.r, c.g, c.b, [0, 0, 0]);
+    var cLen = Math.sqrt(y[1] * y[1] + y[2] * y[2]);
+    var solid = Math.min(1, cLen / CHROMA_REF);   // 样本自身的「有彩色程度」
+    return { r: c.r, g: c.g, b: c.b, Y: y[0], Cb: y[1], Cr: y[2], c: cLen,
+             wc: W_CHR + (1 - solid) * ACHRO_BOOST, wy: W_LUM + (1 - solid) * ACHRO_BOOST };
+  }
+
+  // 色差：色相项 = 两色度向量夹角一半的正弦（同向 0，反向 1）再取 HUE_POW 次幂，
+  // 按两边平均色度淡出（灰与灰之间没有色相可谈）；再加色度差与亮度差（权重随样本有彩色程度自适应）。
+  function colorDistance(pY, pCb, pCr, cP, s) {
+    var fade = (cP + s.c) * 0.5 / CHROMA_REF;
+    if (fade > 1) fade = 1;
+    var dh = 0;
+    if (fade > 0 && cP > 0.5 && s.c > 0.5) {
+      var cosT = (pCb * s.Cb + pCr * s.Cr) / (cP * s.c);
+      if (cosT < -1) cosT = -1; else if (cosT > 1) cosT = 1;
+      var u = Math.sqrt((1 - cosT) * 0.5);
+      var h = Math.sqrt(u);
+      dh = fade * h * Math.sqrt(h);   // u^0.75 = u^0.5 × u^0.25，拆成开方省掉 Math.pow
+    }
+    var dc = s.wc * (cP - s.c) / 128, dy = s.wy * (pY - s.Y) / 255;
+    return Math.sqrt(dh * dh + dc * dc + dy * dy);
+  }
+
+  function distanceRGB(a, b) {
+    var p = sampleOf(a), s = sampleOf(b);
+    return colorDistance(p.Y, p.Cb, p.Cr, p.c, s);
+  }
+
+  // 容差 → 色差阈值：0~80 线性（80 时色差 0.64），80~100 加速放开（≈88 起全选），
+  // 否则互补色（如红 ↔ 蓝）拉到满也选不中。羽化带宽：0 = 硬边，100 = 很宽的过渡带。
+  function dmaxOf(tol) {
+    var t = tol / 100;
+    if (t <= 0.8) return BASE_D + D_MAX * t;
+    return BASE_D + D_MAX * 0.8 + (t - 0.8) * 10;
+  }
+  function bandOf(feather) { return 0.004 + feather / 100 * 0.5; }
+
+  // 选区强度：色差不超过 dmax − band/2 全选，超过 dmax + band/2 不选，中间平滑过渡
+  function maskOf(d, dmax, band) {
+    var t = (dmax + band * 0.5 - d) / band;
+    return t <= 0 ? 0 : (t >= 1 ? 1 : t * t * (3 - 2 * t));
+  }
+
+  // 样本 → 目标 的替换参数（每个样本算一次，逐像素只做旋转 + 缩放）
+  var CHROMA_TRUST_LO = 6, CHROMA_TRUST_HI = 30;   // 像素色度低于 6 完全不信它的色相，高于 30 完全信
+  var CHROMA_HEADROOM = 1.25;                      // 输出色度最多到目标的 1.25 倍（防噪点被倍率放大成彩斑）
+  function makeXfer(s, target, light) {
+    var t = sampleOf(target);
+    var ang = Math.atan2(t.Cr, t.Cb) - Math.atan2(s.Cr, s.Cb);      // 样本色相 → 目标色相
+    // 色度倍率 = 目标色度 / 样本色度：取样点恰好等于目标色（灰 → 鲜色也成立，不封顶）
+    var scale = t.c / Math.max(s.c, 0.5);
+    // 亮度仿射映射：把样本亮度对到目标亮度，斜率尽量保持 1 且不冲出 [0,255]；
+    // 斜率下限 0.35，给阴影高光留一点纹理
+    var a = Math.min(1, (255 - t.Y) / Math.max(1, 255 - s.Y), t.Y / Math.max(1, s.Y));
+    if (a < 0.35) a = 0.35;
+    var cMax = CHROMA_HEADROOM * t.c + 6;
+    // 样本自己都没什么彩色时，邻域像素的色相同样不可信
+    var trust = Math.min(1, s.c / CHROMA_REF);
+    return { cos: Math.cos(ang), sin: Math.sin(ang), scale: scale, trust: trust,
+             ux: t.c > 0.5 ? t.Cb / t.c : 0, uy: t.c > 0.5 ? t.Cr / t.c : 0,   // 目标色度方向
+             tLen: t.c, invSY: 1 / Math.max(1, s.Y), cMax: cMax, cMax2: cMax * cMax,
+             a: a, b: t.Y - a * s.Y, light: light / 100 };
+  }
+/*== kernels end ==*/
+
+  // 逐像素算「到最近样本的色差」，写进 dist / near（样本序号）。
+  // pY/pCb/pCr/pC/dist/near 都是「本块内」下标 0..n-1；alpha 是整图像素，起点 i0。
+  function fillDist(pY, pCb, pCr, pC, alpha, i0, n, samples, dist, near) {
+    var far = D_MAX * 2;
+    for (var i = 0; i < n; i++) {
+      var j = i0 + i;
+      if (alpha && alpha[j * 4 + 3] < 8) { dist[i] = far; near[i] = 0; continue; }   // 全透明像素不参与
+      var best = far, bk = 0;
+      for (var k = 0; k < samples.length; k++) {
+        var d = colorDistance(pY[i], pCb[i], pCr[i], pC[i], samples[k]);
+        if (d < best) { best = d; bk = k; }
+      }
+      dist[i] = best; near[i] = bk;
+    }
+  }
+
+  // 逐像素替换：src 为底，按选区强度 m 把颜色换成目标色系，结果写 dst；
+  // 返回实选像素数（强度 ≥ 0.5，羽化边缘淡淡一圈不算，免得空选区也能点「应用」）
+  function blendPass(src, dst, i0, n, dist, near, xfers, dmax, band, maskOut) {
+    var count = 0;
+    for (var i = 0; i < n; i++) {
+      var m = maskOf(dist[i], dmax, band);
+      if (m <= 0) continue;
+      if (m >= 0.5) count++;
+      if (maskOut) maskOut[i0 + i] = (m * 255 + 0.5) | 0;
+      var p = (i0 + i) * 4, x = xfers[near[i]];
+      var r = src[p], g = src[p + 1], b = src[p + 2];
+      var Y = 0.299 * r + 0.587 * g + 0.114 * b;
+      var cb = -0.168736 * r - 0.331264 * g + 0.5 * b;
+      var cr = 0.5 * r - 0.418688 * g - 0.081312 * b;
+      // 色度：像素自己的色度向量转到目标色相，再按目标/样本的色度比缩放
+      var ocb = (cb * x.cos - cr * x.sin) * x.scale;
+      var ocr = (cb * x.sin + cr * x.cos) * x.scale;
+      var c2 = cb * cb + cr * cr;
+      if (c2 < CHROMA_TRUST_HI * CHROMA_TRUST_HI) {
+        // 低色度像素的色相是噪声：按可信度向「目标色相 × 亮度比例」靠拢（取样点两支相等，不影响精确度）
+        var w = (Math.sqrt(c2) - CHROMA_TRUST_LO) / (CHROMA_TRUST_HI - CHROMA_TRUST_LO);
+        if (w < 0) w = 0;
+        w *= x.trust;
+        if (w < 1) {
+          var fy = Y * x.invSY;
+          if (fy > 2.5) fy = 2.5;
+          var fb = x.tLen * fy;
+          ocb += (x.ux * fb - ocb) * (1 - w);
+          ocr += (x.uy * fb - ocr) * (1 - w);
+        }
+      }
+      c2 = ocb * ocb + ocr * ocr;
+      if (c2 > x.cMax2) { var k = x.cMax / Math.sqrt(c2); ocb *= k; ocr *= k; }
+      // 亮度：仿射对到目标明度，再叠加用户明度
+      var oY = x.a * Y + x.b;
+      if (x.light > 0) oY += (255 - oY) * x.light; else if (x.light < 0) oY += oY * x.light;
+      var nr = oY + 1.402 * ocr;
+      var ng = oY - 0.344136 * ocb - 0.714136 * ocr;
+      var nb = oY + 1.772 * ocb;
+      if (nr < 0) nr = 0; else if (nr > 255) nr = 255;
+      if (ng < 0) ng = 0; else if (ng > 255) ng = 255;
+      if (nb < 0) nb = 0; else if (nb > 255) nb = 255;
+      dst[p] = r + (nr - r) * m;
+      dst[p + 1] = g + (ng - g) * m;
+      dst[p + 2] = b + (nb - b) * m;   // alpha 原样保留
+    }
+    return count;
+  }
+
+  /* ---------- 小工具 ---------- */
+  function $(id) { return document.getElementById(id); }
+  function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+  function hexOf(c) {
+    return '#' + [c.r, c.g, c.b].map(function (v) { return (v < 16 ? '0' : '') + Math.round(v).toString(16); }).join('');
+  }
+  function hexText(c) { return hexOf(c).toUpperCase(); }   // 界面显示统一大写
+  function rgbOf(hex) {
+    var m = /^#?([0-9a-f]{6})$/i.exec(String(hex).trim());
+    return m ? { r: parseInt(m[1].slice(0, 2), 16), g: parseInt(m[1].slice(2, 4), 16), b: parseInt(m[1].slice(4, 6), 16) } : null;
+  }
+  function rgbToHsv(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    var mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn, h = 0;
+    if (d > 0) {
+      if (mx === r) h = ((g - b) / d) % 6; else if (mx === g) h = (b - r) / d + 2; else h = (r - g) / d + 4;
+      h *= 60; if (h < 0) h += 360;
+    }
+    return { h: h, s: mx === 0 ? 0 : d / mx, v: mx };
+  }
+  function hsvToRgb(h, s, v) {
+    function f(n) { var k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); }
+    return { r: Math.round(f(5) * 255), g: Math.round(f(3) * 255), b: Math.round(f(1) * 255) };
+  }
+  function tick() { return new Promise(function (resolve) { setTimeout(resolve, 0); }); }
+  function nextFrame() { return new Promise(function (resolve) { requestAnimationFrame(function () { setTimeout(resolve, 0); }); }); }
+
+  /* ---------- 状态 ---------- */
+  var S = {
+    name: '', ow: 0, oh: 0, w: 0, h: 0,
+    orig: null,        // ImageData 原图（重置 / 对比）
+    work: null,        // ImageData 已应用的结果（取色来源）
+    workCv: null,      // 与 work 同步的 canvas（放大镜取景、生成预览）
+    origCv: null,      // 原图 canvas
+    pw: 0, ph: 0,      // 预览尺寸
+    pY: null, pCb: null, pCr: null, pC: null,   // 预览像素的 YCbCr 与色度
+    dist: null, near: null, maskPv: null,
+    basePv: null, resPv: null,
+    baseCv: null, origPvCv: null, maskCv: null,
+    sample: null,      // 主样本 {r,g,b}
+    extras: [],        // 「加选」的补充样本
+    samples: [],       // [主样本, ...加选]（带 YCbCr）
+    target: { r: 33, g: 150, b: 243 },
+    tol: DEFAULT_TOL, feather: 20, light: 0,
+    selCount: 0,
+    mode: 'pick',      // 'pick' | 'move'
+    addMode: false, maskView: false, comparing: false, picking: false, busy: false,
+    view: { s: 1, tx: 0, ty: 0 }, fit: true,
+    history: []
+  };
+
+  /* ---------- 元素 ---------- */
+  var stage = $('stage'), cv = $('cv'), meta = $('meta'), empty = $('empty'), pickBtn = $('pickBtn');
+  var loupe = $('loupe'), loupeCv = $('loupeCv'), loupeHex = $('loupeHex');
+  var panel = $('panel'), fileInput = $('file');
+  var segMode = $('segMode'), btnAdd = $('btnAdd'), btnMask = $('btnMask'), btnCompare = $('btnCompare'), btnFit = $('btnFit');
+  var boxSrc = $('boxSrc'), swSrc = $('swSrc'), hexSrc = $('hexSrc'), chips = $('chips');
+  var boxDst = $('boxDst'), swDst = $('swDst'), hexDst = $('hexDst');
+  var rTol = $('rTol'), vTol = $('vTol'), rFeather = $('rFeather'), vFeather = $('vFeather');
+  var rLight = $('rLight'), vLight = $('vLight');
+  var btnApply = $('btnApply'), btnReset = $('btnReset'), btnUndo = $('btnUndo'), btnSave = $('btnSave');
+  var picker = $('picker'), pkTitle = $('pkTitle'), pkDone = $('pkDone'), svCv = $('svCv'), hueCv = $('hueCv');
+  var pkHex = $('pkHex'), pkSw = $('pkSw'), pkPresets = $('pkPresets');
+  var toastEl = $('toast'), busyEl = $('busy'), busyMsg = $('busyMsg');
+  var dctx = cv.getContext('2d', { willReadFrequently: true });
+  var SW = 0, SH = 0;
+  var LOUPE = 116, GRID = 11, CELL = LOUPE / GRID;
+
+  /* ---------- 提示 / 忙碌 ---------- */
+  var toastTimer = 0;
+  function toast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 1800);
+  }
+  function setBusy(on, msg) {
+    S.busy = on;
+    busyMsg.textContent = msg || '正在处理…';
+    busyEl.hidden = !on;
+    updateButtons();   // 忙态解除后按钮要跟着恢复（否则应用完「撤销」仍是灰的）
+  }
+
+  /* ---------- 复制到剪贴板（WebView 的 file:// 下 clipboard API 常不可用，三级降级） ---------- */
+  function copyText(text) {
+    var ok = false;
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;left:0;top:0;opacity:0;user-select:text;-webkit-user-select:text';
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+    } catch (e) { ok = false; }
+    if (!ok && window.Android && Android.copyToClipboard) ok = !!Android.copyToClipboard(text);
+    toast(ok ? '已复制 ' + text : text);
+  }
+
+  /* ---------- 载入图片 ---------- */
+  function loadFile(file) {
+    if (!file) return;
+    var url = URL.createObjectURL(file);
+    var im = new Image();
+    im.onload = function () {
+      URL.revokeObjectURL(url);
+      try { setupImage(im, file.name); }
+      catch (e) { toast('无法处理这张图片：' + (e && e.message ? e.message : e)); }
+    };
+    im.onerror = function () { URL.revokeObjectURL(url); toast('无法解码这张图片'); };
+    im.src = url;
+  }
+
+  function setupImage(im, name) {
+    var ow = im.naturalWidth, oh = im.naturalHeight;
+    if (!ow || !oh) throw new Error('尺寸为空');
+    // 像素数超限时等比缩小；EXIF 方向由 <img> 解码时自动应用
+    var k = Math.min(1, Math.sqrt(MAX_PIXELS / (ow * oh)));
+    var w = Math.max(1, Math.floor(ow * k)), h = Math.max(1, Math.floor(oh * k));
+    var c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    var ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(im, 0, 0, w, h);
+    S.name = name || '';
+    S.ow = ow; S.oh = oh; S.w = w; S.h = h;
+    S.orig = ctx.getImageData(0, 0, w, h);
+    S.origCv = document.createElement('canvas');
+    S.origCv.width = w; S.origCv.height = h;
+    S.origCv.getContext('2d').putImageData(S.orig, 0, 0);
+    S.workCv = document.createElement('canvas');
+    S.workCv.width = w; S.workCv.height = h;
+    S.workCtx = S.workCv.getContext('2d', { willReadFrequently: true });
+    S.origPvCv = null;   // 新图要重建原图预览
+    // 换图 = 回到初始状态
+    S.sample = null; S.extras = []; S.samples = [];
+    S.history = []; S.maskView = false; S.addMode = false;
+    btnMask.classList.remove('on'); btnAdd.classList.remove('on');
+    restoreWork(S.orig.data);
+    S.origCv = null;     // 原图全分辨率 canvas 只在建预览时用一次，之后留 ImageData 就够（16MP 省 64MB 常驻）
+    meta.textContent = name + ' · ' + ow + '×' + oh + (k < 1 ? ' → ' + w + '×' + h : '');
+    meta.hidden = false; empty.hidden = true; panel.hidden = false;
+    var first = !SW;
+    onStageResize();
+    if (first) fitView();
+    updateColors(); updateModeUI(); updateButtons();
+  }
+
+  // 用一份全分辨率像素覆盖当前结果，并重建预览
+  function restoreWork(data) {
+    S.work = new ImageData(new Uint8ClampedArray(data), S.w, S.h);
+    S.workCtx.putImageData(S.work, 0, 0);
+    buildPreview();
+    refreshSamples();
+    renderPreview();
+  }
+
+  /* ---------- 预览：缩小 → 预计算 YCbCr → 色差图 ---------- */
+  function buildPreview() {
+    var k = Math.min(1, PREVIEW_MAX / Math.max(S.w, S.h));
+    S.pw = Math.max(1, Math.round(S.w * k));
+    S.ph = Math.max(1, Math.round(S.h * k));
+    var pw = S.pw, ph = S.ph, n = pw * ph;
+    var tmp = document.createElement('canvas');
+    tmp.width = pw; tmp.height = ph;
+    var tctx = tmp.getContext('2d', { willReadFrequently: true });
+    tctx.imageSmoothingEnabled = true;
+    tctx.imageSmoothingQuality = 'high';
+    tctx.drawImage(S.workCv, 0, 0, pw, ph);
+    S.basePv = tctx.getImageData(0, 0, pw, ph);
+    S.baseCv = document.createElement('canvas');
+    S.baseCv.width = pw; S.baseCv.height = ph;
+    S.baseCv.getContext('2d').drawImage(S.workCv, 0, 0, pw, ph);
+    if (!S.origPvCv) {   // 原图预览只建一次（换图时 setupImage 会先清掉）
+      S.origPvCv = document.createElement('canvas');
+      S.origPvCv.width = pw; S.origPvCv.height = ph;
+      S.origPvCv.getContext('2d').drawImage(S.origCv, 0, 0, pw, ph);
+    }
+    S.maskCv = document.createElement('canvas');
+    S.maskCv.width = pw; S.maskCv.height = ph;
+
+    var d = S.basePv.data, ycc = [0, 0, 0];
+    S.pY = new Float32Array(n); S.pCb = new Float32Array(n); S.pCr = new Float32Array(n); S.pC = new Float32Array(n);
+    for (var i = 0; i < n; i++) {
+      yccOf(d[i * 4], d[i * 4 + 1], d[i * 4 + 2], ycc);
+      S.pY[i] = ycc[0]; S.pCb[i] = ycc[1]; S.pCr[i] = ycc[2];
+      S.pC[i] = Math.sqrt(ycc[1] * ycc[1] + ycc[2] * ycc[2]);
+    }
+    S.dist = new Float32Array(n); S.near = new Uint8Array(n); S.maskPv = new Uint8Array(n);
+    S.resPv = new ImageData(new Uint8ClampedArray(d), pw, ph);
+    if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; }
+  }
+
+  // 样本列表变化 → 重算色差图
+  function refreshSamples() {
+    if (!S.work) return;
+    S.samples = S.sample ? [sampleOf(S.sample)].concat(S.extras.map(sampleOf)) : [];
+    if (S.samples.length) fillDist(S.pY, S.pCb, S.pCr, S.pC, S.basePv.data, 0, S.pw * S.ph, S.samples, S.dist, S.near);
+  }
+
+  // 预览 = 当前结果 + 未应用的替换
+  function renderPreview() {
+    if (!S.work) return;
+    S.resPv.data.set(S.basePv.data);
+    S.selCount = 0;
+    if (S.samples.length) {
+      S.maskPv.fill(0);
+      var xfers = S.samples.map(function (s) { return makeXfer(s, S.target, S.light); });
+      S.selCount = blendPass(S.basePv.data, S.resPv.data, 0, S.pw * S.ph, S.dist, S.near, xfers,
+                             dmaxOf(S.tol), bandOf(S.feather), S.maskPv);
+    }
+    drawDisplay();
+    updateButtons();
+  }
+
+  // 画布上显示哪一张：对比原图 / 选区 / 取色中看当前结果 / 替换预览
+  function drawDisplay() {
+    if (!S.work) return;
+    var v = S.view;
+    if (S.comparing) copyToDisplay(S.origPvCv);
+    else if (S.maskView) { drawMask(); copyToDisplay(S.maskCv); }
+    else if (S.picking) copyToDisplay(S.baseCv);
+    else dctx.putImageData(S.resPv, 0, 0);
+    cv.style.transform = 'translate(' + v.tx + 'px,' + v.ty + 'px) scale(' + v.s + ')';
+    // 放大到 4 个屏幕像素对应 1 个预览像素后，改硬边显示方便看像素
+    cv.classList.toggle('pixels', v.s * (window.devicePixelRatio || 1) >= 4);
+  }
+  function copyToDisplay(src) {
+    dctx.globalCompositeOperation = 'copy';
+    dctx.drawImage(src, 0, 0);
+    dctx.globalCompositeOperation = 'source-over';
+  }
+  function drawMask() {
+    var ctx = S.maskCv.getContext('2d');
+    var id = ctx.createImageData(S.pw, S.ph), d = id.data, m = S.maskPv;
+    for (var i = 0; i < m.length; i++) { d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = m[i]; d[i * 4 + 3] = 255; }
+    ctx.putImageData(id, 0, 0);
+  }
+
+  var renderQueued = false;
+  function requestRender() {           // 拖滑杆时按帧合并重算
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(function () { renderQueued = false; renderPreview(); });
+  }
+
+  /* ---------- 视图：适应 / 缩放 / 平移 ---------- */
+  function fitView() {
+    if (!S.work) return;
+    var pad = 8;
+    var s = Math.min((SW - pad * 2) / S.pw, (SH - pad * 2) / S.ph);
+    if (!(s > 0)) s = 1;
+    S.view.s = s;
+    S.view.tx = (SW - S.pw * s) / 2;
+    S.view.ty = (SH - S.ph * s) / 2;
+    S.fit = true;
+    drawDisplay();
+  }
+  // 至少在视口里留住 60px，别把图拖丢
+  function clampView() {
+    var v = S.view, w = S.pw * v.s, h = S.ph * v.s, keep = 60;
+    var lo = keep - w, hi = SW - keep;
+    v.tx = lo > hi ? (lo + hi) / 2 : clamp(v.tx, lo, hi);
+    lo = keep - h; hi = SH - keep;
+    v.ty = lo > hi ? (lo + hi) / 2 : clamp(v.ty, lo, hi);
+  }
+  function zoomAt(p, k) {
+    var v = S.view, s = clamp(v.s * k, MIN_S, MAX_S);
+    v.tx = p.x - (p.x - v.tx) * (s / v.s);
+    v.ty = p.y - (p.y - v.ty) * (s / v.s);
+    v.s = s;
+    S.fit = false;
+    clampView();
+    drawDisplay();
+  }
+  function stagePos(e) {
+    var r = stage.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+  // 画布坐标 → 全分辨率源图像素
+  function srcAt(x, y) {
+    var sx = Math.floor((x - S.view.tx) / S.view.s * S.w / S.pw);
+    var sy = Math.floor((y - S.view.ty) / S.view.s * S.h / S.ph);
+    return { inside: sx >= 0 && sy >= 0 && sx < S.w && sy < S.h, sx: clamp(sx, 0, S.w - 1), sy: clamp(sy, 0, S.h - 1) };
+  }
+
+  var ro = new ResizeObserver(function () { onStageResize(); });
+  function onStageResize() {
+    var r = stage.getBoundingClientRect(), w = r.width, h = r.height;
+    if (!w || !h) return;
+    var flip = (SW > SH) !== (w > h);
+    var first = !SW;
+    SW = w; SH = h;
+    if (!S.work) return;
+    if (first || flip || S.fit) fitView();   // 横竖屏翻转 = 重新适应；其余保持视线中心
+    else { clampView(); drawDisplay(); }
+  }
+
+  /* ---------- 手势：单指取色 / 拖动，双指捏合缩放，滚轮缩放 ---------- */
+  var ptrs = {}, ptrCount = 0, gesture = null;
+
+  stage.addEventListener('pointerdown', function (e) {
+    if (!S.work || S.busy) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    try { stage.setPointerCapture(e.pointerId); } catch (err) { /* 个别 WebView 不支持，不影响 */ }
+    ptrs[e.pointerId] = stagePos(e);
+    ptrCount++;
+    if (ptrCount === 2) {
+      endPick(false);
+      var ids = Object.keys(ptrs), a = ptrs[ids[0]], b = ptrs[ids[1]];
+      gesture = { type: 'pinch', d0: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), s0: S.view.s,
+                  mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, tx0: S.view.tx, ty0: S.view.ty };
+    } else if (S.mode === 'pick' && srcAt(ptrs[e.pointerId].x, ptrs[e.pointerId].y).inside) {
+      // 不立刻进取色态：双指捏合时第二根手指会晚到几毫秒，先等一等免得画面闪一下
+      gesture = { type: 'pick', armed: false, x0: ptrs[e.pointerId].x, y0: ptrs[e.pointerId].y };
+      clearTimeout(armTimer);
+      armTimer = setTimeout(function () { if (gesture && gesture.type === 'pick') enterPickState(); }, 120);
+    } else {
+      gesture = { type: 'pan', x0: ptrs[e.pointerId].x, y0: ptrs[e.pointerId].y, tx0: S.view.tx, ty0: S.view.ty };
+    }
+  });
+
+  stage.addEventListener('pointermove', function (e) {
+    if (!ptrs[e.pointerId] || !gesture) return;
+    ptrs[e.pointerId] = stagePos(e);
+    if (gesture.type === 'pinch') {
+      var ids = Object.keys(ptrs);
+      if (ids.length < 2) return;
+      var a = ptrs[ids[0]], b = ptrs[ids[1]];
+      var d = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+      var s = clamp(gesture.s0 * d / gesture.d0, MIN_S, MAX_S);
+      var mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      // 以双指中点为锚：中点下的图像内容跟着中点走
+      S.view.s = s;
+      S.view.tx = mx - (gesture.mx - gesture.tx0) * (s / gesture.s0);
+      S.view.ty = my - (gesture.my - gesture.ty0) * (s / gesture.s0);
+      S.fit = false;
+      clampView();
+      drawDisplay();
+    } else if (gesture.type === 'pan') {
+      S.view.tx = gesture.tx0 + (ptrs[e.pointerId].x - gesture.x0);
+      S.view.ty = gesture.ty0 + (ptrs[e.pointerId].y - gesture.y0);
+      S.fit = false;
+      clampView();
+      drawDisplay();
+    } else {
+      movePick(ptrs[e.pointerId]);
+    }
+  });
+
+  function onPointerEnd(e) {
+    var last = ptrs[e.pointerId];   // 先留住抬起位置：取色要以它为准
+    if (last) { delete ptrs[e.pointerId]; ptrCount--; }
+    if (!gesture) return;
+    if (gesture.type === 'pick') { gesture = null; endPick(true, last); }
+    else if (ptrCount === 1) {   // 双指抬起一根：剩下那根接着当拖动
+      var rest = ptrs[Object.keys(ptrs)[0]];
+      gesture = { type: 'pan', x0: rest.x, y0: rest.y, tx0: S.view.tx, ty0: S.view.ty };
+    } else if (ptrCount === 0) gesture = null;
+  }
+  stage.addEventListener('pointerup', onPointerEnd);
+  stage.addEventListener('pointercancel', function (e) {
+    if (gesture && gesture.type === 'pick') { gesture = null; endPick(false, null); }
+    onPointerEnd(e);
+  });
+
+  stage.addEventListener('wheel', function (e) {
+    if (!S.work || S.busy) return;
+    e.preventDefault();
+    zoomAt(stagePos(e), Math.pow(1.0015, -e.deltaY));
+  }, { passive: false });
+
+  /* ---------- 取色：放大镜跟着手指，松手定样 ---------- */
+  var armTimer = 0;
+  function enterPickState() {
+    if (!gesture || gesture.type !== 'pick' || gesture.armed) return;
+    gesture.armed = true;
+    S.picking = true;          // 取色时显示当前结果（没叠加待应用的替换），取到的就是看到的颜色
+    drawDisplay();
+    movePick({ x: gesture.x0, y: gesture.y0 });   // 按住不动也要立刻出放大镜
+  }
+  function movePick(p) {
+    if (!gesture.armed) {
+      // 手指挪了 4px 以上才当取色（轻点一下松手同样能取色）
+      if (Math.hypot(p.x - gesture.x0, p.y - gesture.y0) < 4) return;
+      enterPickState();
+    }
+    var q = srcAt(p.x, p.y), d = S.work.data, i = (q.sy * S.w + q.sx) * 4;
+    loupeHex.textContent = hexText({ r: d[i], g: d[i + 1], b: d[i + 2] });
+    drawLoupe(q.sx, q.sy);
+    var lx = clamp(p.x - LOUPE / 2, 4, Math.max(4, SW - LOUPE - 4));
+    var ly = p.y - 24 - LOUPE;
+    if (ly < 4) ly = p.y + 24;   // 贴顶时翻到手指下方
+    loupe.style.transform = 'translate(' + lx + 'px,' + ly + 'px)';
+    loupe.hidden = false;
+  }
+  function drawLoupe(sx, sy) {
+    var dpr = Math.min(3, window.devicePixelRatio || 1);
+    if (loupeCv.width !== Math.round(LOUPE * dpr)) { loupeCv.width = loupeCv.height = Math.round(LOUPE * dpr); }
+    var ctx = loupeCv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, LOUPE, LOUPE);
+    var half = (GRID - 1) / 2, x0 = sx - half, y0 = sy - half;
+    var cx = Math.max(0, x0), cy = Math.max(0, y0);
+    var cw = Math.min(S.w, x0 + GRID) - cx, ch = Math.min(S.h, y0 + GRID) - cy;
+    if (cw > 0 && ch > 0) {
+      ctx.drawImage(S.workCv, cx, cy, cw, ch, (cx - x0) * CELL, (cy - y0) * CELL, cw * CELL, ch * CELL);
+    }
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(half * CELL + 0.75, half * CELL + 0.75, CELL - 1.5, CELL - 1.5);   // 中心格 = 取到的像素
+  }
+  function endPick(commit, p) {
+    clearTimeout(armTimer);
+    if (S.picking) { S.picking = false; loupe.hidden = true; }
+    if (commit && p) {
+      var q = srcAt(p.x, p.y), d = S.work.data, i = (q.sy * S.w + q.sx) * 4;
+      var color = { r: d[i], g: d[i + 1], b: d[i + 2] };   // 以松手位置为准
+      if (S.addMode && S.sample) {
+        var same = S.samples.some(function (sm) { return sm.r === color.r && sm.g === color.g && sm.b === color.b; });
+        if (!same && S.extras.length < 8) S.extras.push(color);
+        else if (!same) toast('加选最多 8 个');
+      } else {
+        S.sample = color;
+        S.extras = [];
+      }
+      refreshSamples();
+      updateColors();
+      renderPreview();
+    }
+    drawDisplay();
+  }
+
+  /* ---------- 全分辨率替换（应用 / 保存时跑；按行分块，不占大块临时内存） ---------- */
+  async function replaceFull(srcData) {
+    var list = S.samples;
+    var xfers = list.map(function (s) { return makeXfer(s, S.target, S.light); });
+    var dmax = dmaxOf(S.tol), band = bandOf(S.feather);
+    var out = new Uint8ClampedArray(srcData.length);
+    out.set(srcData);
+    var w = S.w, rows = Math.max(1, Math.floor(262144 / w)), n = w * rows;
+    var tY = new Float32Array(n), tCb = new Float32Array(n), tCr = new Float32Array(n), tC = new Float32Array(n);
+    var dist = new Float32Array(n), near = new Uint8Array(n);
+    var since = 0;
+    for (var y0 = 0; y0 < S.h; y0 += rows) {
+      var cnt = w * Math.min(rows, S.h - y0), i0 = y0 * w, ycc = [0, 0, 0];
+      for (var i = 0; i < cnt; i++) {
+        var p = (i0 + i) * 4;
+        yccOf(srcData[p], srcData[p + 1], srcData[p + 2], ycc);
+        tY[i] = ycc[0]; tCb[i] = ycc[1]; tCr[i] = ycc[2];
+        tC[i] = Math.sqrt(ycc[1] * ycc[1] + ycc[2] * ycc[2]);
+      }
+      fillDist(tY, tCb, tCr, tC, srcData, i0, cnt, list, dist, near);
+      blendPass(srcData, out, i0, cnt, dist, near, xfers, dmax, band, null);
+      since += cnt;
+      if (since >= 2000000) { since = 0; await tick(); }   // 让出主线程，界面不卡死
+    }
+    return out;
+  }
+
+  function afterFullResUpdate() {
+    S.workCtx.putImageData(S.work, 0, 0);
+    buildPreview();
+    refreshSamples();
+    renderPreview();
+  }
+
+  // 撤销用：把当前结果压成 PNG 存起来（每步十几 MB 的原图常驻内存吃不消）
+  function snapshot() {
+    return new Promise(function (resolve) {
+      S.workCv.toBlob(function (b) { resolve(b); }, 'image/png');
+    });
+  }
+  function pushHistory(p) {
+    S.history.push(p);
+    if (S.history.length > HISTORY_MAX) S.history.shift();
+  }
+
+  async function applyReplacement() {
+    if (!S.sample || !S.selCount || S.busy) return;
+    setBusy(true, '正在应用…');
+    await nextFrame();
+    try {
+      var snap = snapshot();
+      S.work = new ImageData(await replaceFull(S.work.data), S.w, S.h);
+      pushHistory(snap);
+      afterFullResUpdate();
+    } catch (e) {
+      toast('应用失败：' + (e && e.message ? e.message : e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function undoLast() {
+    var p = S.history.pop();
+    if (!p || S.busy) return;
+    setBusy(true, '正在撤销…');
+    await nextFrame();
+    try {
+      var bmp = await createImageBitmap(await p);
+      var c = document.createElement('canvas');
+      c.width = S.w; c.height = S.h;
+      var ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(bmp, 0, 0);
+      bmp.close();
+      S.work = ctx.getImageData(0, 0, S.w, S.h);
+      afterFullResUpdate();
+    } catch (e) {
+      toast('撤销失败：' + (e && e.message ? e.message : e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resetAll() {
+    if (!S.work || S.busy) return;
+    setBusy(true, '正在重置…');
+    await nextFrame();
+    try {
+      pushHistory(snapshot());
+      S.work = new ImageData(new Uint8ClampedArray(S.orig.data), S.w, S.h);
+      afterFullResUpdate();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /* ---------- 导出：当前结果 + 未应用的替换，全分辨率 PNG ---------- */
+  function exportName() {
+    var base = S.name.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '').slice(0, 32) || 'image';
+    var d = new Date(), z = function (n) { return (n < 10 ? '0' : '') + n; };
+    var ts = d.getFullYear() + z(d.getMonth() + 1) + z(d.getDate()) + '_' + z(d.getHours()) + z(d.getMinutes()) + z(d.getSeconds());
+    return base + '_colorfil_' + ts + '.png';
+  }
+  // 大图分块送原生桥：base64 一整条几十 MB 的字符串过桥不稳
+  async function sendToAndroid(blob, name) {
+    var r = Android.beginImage('image/png', name);
+    if (r && r.indexOf('err') === 0) throw new Error(r);
+    for (var off = 0; off < blob.size; off += CHUNK) {
+      var bytes = new Uint8Array(await blob.slice(off, off + CHUNK).arrayBuffer());
+      var bin = '';
+      for (var i = 0; i < bytes.length; i += 32768) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+      }
+      r = Android.appendImage(btoa(bin));
+      if (r && r.indexOf('err') === 0) throw new Error(r);
+    }
+    r = Android.finishImage();
+    if (r && r.indexOf('err') === 0) throw new Error(r);
+  }
+  async function saveResult() {
+    if (!S.work || S.busy) return;
+    setBusy(true, '正在导出…');
+    await nextFrame();
+    try {
+      var data = S.work.data;
+      if (S.sample && S.selCount) data = await replaceFull(data);   // 还有没应用的替换也一起导出
+      var c = document.createElement('canvas');
+      c.width = S.w; c.height = S.h;
+      c.getContext('2d').putImageData(new ImageData(data, S.w, S.h), 0, 0);
+      var blob = await new Promise(function (resolve) { c.toBlob(resolve, 'image/png'); });
+      if (!blob) throw new Error('PNG 编码失败');
+      var name = exportName();
+      if (window.Android && Android.beginImage) {
+        await sendToAndroid(blob, name);
+        toast('已保存 ' + name);
+      } else {
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url; a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+        toast('已导出 ' + name);
+      }
+    } catch (e) {
+      toast('保存失败：' + (e && e.message ? e.message : e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /* ---------- 颜色选择浮层（原色 / 替换为 共用） ---------- */
+  var pk = { open: false, which: 'target', hsv: { h: 210, s: 0.87, v: 0.95 } };
+  var PRESETS = ['#ffffff', '#c8c8c8', '#3b342b', '#000000', '#d32f2f', '#f57c00',
+                 '#fdd835', '#43a047', '#00acc1', '#1e88e5', '#8e24aa', '#ec407a'];
+
+  function openPicker(which) {
+    pk.open = true; pk.which = which;
+    var c = which === 'src' ? S.sample : S.target;
+    if (c) pk.hsv = rgbToHsv(c.r, c.g, c.b);
+    pkTitle.textContent = which === 'src' ? '原色' : '替换为';
+    picker.hidden = false;
+    drawPicker();
+  }
+  function closePicker() { pk.open = false; picker.hidden = true; }
+
+  function fitCanvas(c) {
+    var dpr = Math.min(3, window.devicePixelRatio || 1);
+    var w = Math.round(c.clientWidth * dpr), h = Math.round(c.clientHeight * dpr);
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    return dpr;
+  }
+  function drawPicker() {
+    var dpr = fitCanvas(svCv), w = svCv.width, h = svCv.height;
+    var ctx = svCv.getContext('2d');
+    var hue = hsvToRgb(pk.hsv.h, 1, 1);
+    ctx.fillStyle = 'rgb(' + hue.r + ',' + hue.g + ',' + hue.b + ')';
+    ctx.fillRect(0, 0, w, h);
+    var gx = ctx.createLinearGradient(0, 0, w, 0);
+    gx.addColorStop(0, '#fff'); gx.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = gx; ctx.fillRect(0, 0, w, h);
+    var gy = ctx.createLinearGradient(0, 0, 0, h);
+    gy.addColorStop(0, 'rgba(0,0,0,0)'); gy.addColorStop(1, '#000');
+    ctx.fillStyle = gy; ctx.fillRect(0, 0, w, h);
+    ctx.beginPath();
+    ctx.arc(pk.hsv.s * w, (1 - pk.hsv.v) * h, 9 * dpr, 0, Math.PI * 2);
+    ctx.lineWidth = 3 * dpr; ctx.strokeStyle = 'rgba(59,52,43,0.55)'; ctx.stroke();
+    ctx.lineWidth = 2 * dpr; ctx.strokeStyle = '#fff'; ctx.stroke();
+
+    fitCanvas(hueCv);
+    var hc = hueCv.getContext('2d'), hw = hueCv.width, hh = hueCv.height;
+    var grad = hc.createLinearGradient(0, 0, hw, 0);
+    for (var i = 0; i <= 6; i++) {
+      var c = hsvToRgb(i * 60, 1, 1);
+      grad.addColorStop(i / 6, 'rgb(' + c.r + ',' + c.g + ',' + c.b + ')');
+    }
+    hc.fillStyle = grad;
+    hc.fillRect(0, 0, hw, hh);
+    var hx = pk.hsv.h / 360 * hw;
+    hc.beginPath();
+    hc.arc(hx, hh / 2, Math.min(11, hh / 2 - 1) * Math.min(2, dpr), 0, Math.PI * 2);
+    hc.lineWidth = 2 * dpr; hc.strokeStyle = '#fff'; hc.stroke();
+
+    var cur = pkColor();
+    pkSw.style.background = hexOf(cur);
+    if (document.activeElement !== pkHex) pkHex.value = hexText(cur);
+  }
+  function pkColor() {
+    var c = hsvToRgb(pk.hsv.h, pk.hsv.s, pk.hsv.v);
+    return c;
+  }
+  // 浮层里的改动实时生效：改原色会重算选区，改目标色只重算替换
+  function commitPicker() {
+    var c = pkColor();
+    if (pk.which === 'src') S.sample = c;
+    else S.target = c;
+    afterColorChange();
+    drawPicker();
+  }
+  function afterColorChange() {
+    refreshSamples();
+    updateColors();
+    renderPreview();
+    persist();
+  }
+
+  function bindDrag(c, fn) {
+    var active = false;
+    function at(e) {
+      var r = c.getBoundingClientRect();
+      fn(clamp((e.clientX - r.left) / r.width, 0, 1), clamp((e.clientY - r.top) / r.height, 0, 1));
+    }
+    c.addEventListener('pointerdown', function (e) {
+      active = true;
+      try { c.setPointerCapture(e.pointerId); } catch (err) { /* 同上 */ }
+      at(e);
+      e.preventDefault();
+    });
+    c.addEventListener('pointermove', function (e) { if (active) at(e); });
+    c.addEventListener('pointerup', function () { active = false; });
+    c.addEventListener('pointercancel', function () { active = false; });
+  }
+  bindDrag(svCv, function (x, y) { pk.hsv.s = x; pk.hsv.v = 1 - y; commitPicker(); });
+  bindDrag(hueCv, function (x) { pk.hsv.h = x * 360; commitPicker(); });
+
+  pkHex.addEventListener('input', function () {
+    var c = rgbOf(pkHex.value);
+    if (!c) return;
+    pk.hsv = rgbToHsv(c.r, c.g, c.b);
+    commitPicker();
+  });
+  pkHex.addEventListener('change', function () {
+    var c = rgbOf(pkHex.value);
+    pkHex.value = c ? hexText(c) : hexText(pkColor());
+  });
+  PRESETS.forEach(function (hex) {
+    var b = document.createElement('button');
+    b.className = 'pre';
+    b.style.background = hex;
+    b.title = hex;
+    b.addEventListener('click', function () {
+      var c = rgbOf(hex);
+      pk.hsv = rgbToHsv(c.r, c.g, c.b);
+      commitPicker();
+    });
+    pkPresets.appendChild(b);
+  });
+  pkDone.addEventListener('click', closePicker);
+
+  /* ---------- 界面同步 ---------- */
+  function updateColors() {
+    if (S.sample) { swSrc.style.background = hexOf(S.sample); swSrc.classList.remove('none'); hexSrc.textContent = hexText(S.sample); }
+    else { swSrc.style.background = ''; swSrc.classList.add('none'); hexSrc.textContent = '—'; }
+    chips.innerHTML = '';
+    S.extras.forEach(function (c, idx) {
+      var s = document.createElement('span');
+      s.className = 'chip';
+      s.style.background = hexOf(c);
+      s.addEventListener('click', function (e) {
+        e.stopPropagation();
+        S.extras.splice(idx, 1);
+        refreshSamples(); updateColors(); renderPreview();
+      });
+      chips.appendChild(s);
+    });
+    swDst.style.background = hexOf(S.target);
+    hexDst.textContent = hexText(S.target);
+  }
+  function updateButtons() {
+    var loaded = !!S.work;
+    btnUndo.disabled = !loaded || !S.history.length || S.busy;
+    btnSave.disabled = !loaded || S.busy;
+    btnReset.disabled = !loaded || S.busy;
+    btnCompare.disabled = !loaded;
+    btnFit.disabled = !loaded;
+    btnApply.disabled = !loaded || !S.sample || !S.selCount || S.busy;
+    btnAdd.disabled = !loaded; btnMask.disabled = !loaded;
+    rTol.disabled = !loaded; rFeather.disabled = !loaded; rLight.disabled = !loaded;
+  }
+  function updateModeUI() {
+    var btns = segMode.querySelectorAll('button');
+    for (var i = 0; i < btns.length; i++) btns[i].classList.toggle('on', btns[i].getAttribute('data-mode') === S.mode);
+    btnAdd.classList.toggle('on', S.addMode);
+    btnMask.classList.toggle('on', S.maskView);
+    vTol.textContent = S.tol; vFeather.textContent = S.feather; vLight.textContent = S.light;
+    rTol.value = S.tol; rFeather.value = S.feather; rLight.value = S.light;
+  }
+
+  function setParam(key, value) {
+    S[key] = value;
+    updateModeUI();
+    requestRender();
+    persist();
+  }
+  function persist() {
+    try {
+      localStorage.setItem(LS_KEY, JSON.stringify({ tol: S.tol, feather: S.feather, target: hexOf(S.target) }));
+    } catch (e) { /* 隐私模式等场景写不进去，不影响使用 */ }
+  }
+  function restorePrefs() {
+    try {
+      var o = JSON.parse(localStorage.getItem(LS_KEY) || 'null');
+      if (!o) return;
+      var t = rgbOf(o.target);
+      if (t) S.target = t;
+      if (o.tol >= 0 && o.tol <= 100) S.tol = o.tol;
+      if (o.feather >= 0 && o.feather <= 100) S.feather = o.feather;
+    } catch (e) { /* 坏数据当没有 */ }
+  }
+
+  /* ---------- 事件绑定 ---------- */
+  pickBtn.addEventListener('click', function () { fileInput.click(); });
+  fileInput.addEventListener('change', function () { loadFile(fileInput.files[0]); fileInput.value = ''; });
+  document.addEventListener('dragover', function (e) { e.preventDefault(); });
+  document.addEventListener('drop', function (e) { e.preventDefault(); if (e.dataTransfer.files.length) loadFile(e.dataTransfer.files[0]); });
+  document.addEventListener('contextmenu', function (e) { e.preventDefault(); });   // 长按别弹系统菜单
+
+  segMode.addEventListener('click', function (e) {
+    var b = e.target.closest('button');
+    if (!b) return;
+    S.mode = b.getAttribute('data-mode');
+    updateModeUI();
+  });
+  btnAdd.addEventListener('click', function () { S.addMode = !S.addMode; updateModeUI(); });
+  btnMask.addEventListener('click', function () { S.maskView = !S.maskView; updateModeUI(); drawDisplay(); });
+  btnFit.addEventListener('click', fitView);
+  btnCompare.addEventListener('pointerdown', function () { S.comparing = true; drawDisplay(); });
+  function stopCompare() { if (S.comparing) { S.comparing = false; drawDisplay(); } }
+  btnCompare.addEventListener('pointerup', stopCompare);
+  btnCompare.addEventListener('pointercancel', stopCompare);
+  btnCompare.addEventListener('pointerleave', stopCompare);
+
+  rTol.addEventListener('input', function () { setParam('tol', +rTol.value); });
+  rFeather.addEventListener('input', function () { setParam('feather', +rFeather.value); });
+  rLight.addEventListener('input', function () { setParam('light', +rLight.value); });
+
+  boxSrc.addEventListener('click', function () { openPicker('src'); });
+  boxDst.addEventListener('click', function () { openPicker('target'); });
+  hexSrc.addEventListener('click', function (e) { e.stopPropagation(); if (S.sample) copyText(hexText(S.sample)); });
+  hexDst.addEventListener('click', function (e) { e.stopPropagation(); copyText(hexText(S.target)); });
+
+  btnApply.addEventListener('click', applyReplacement);
+  btnReset.addEventListener('click', resetAll);
+  btnUndo.addEventListener('click', undoLast);
+  btnSave.addEventListener('click', saveResult);
+
+  /* ---------- 供原生壳 / 测试调用的入口 ---------- */
+  // 系统返回手势：浮层开着先收浮层，否则交给系统退出
+  window.__colorfilBack = function () {
+    if (!pk.open) return false;
+    closePicker();
+    return true;
+  };
+
+  window.__cf = {
+    state: function () {
+      return {
+        loaded: !!S.work, name: S.name, w: S.w, h: S.h, pw: S.pw, ph: S.ph,
+        sample: S.sample ? hexOf(S.sample) : null, extras: S.extras.map(hexOf), target: hexOf(S.target),
+        tol: S.tol, feather: S.feather, light: S.light, selCount: S.selCount,
+        historyLen: S.history.length, maskView: S.maskView, mode: S.mode, addMode: S.addMode,
+        busy: S.busy, view: { s: S.view.s, tx: S.view.tx, ty: S.view.ty }, stage: { w: SW, h: SH }
+      };
+    },
+    toStage: function (sx, sy) {   // 源图像素中心 → 画布区 CSS 坐标
+      return [S.view.tx + (sx + 0.5) * S.pw / S.w * S.view.s, S.view.ty + (sy + 0.5) * S.ph / S.h * S.view.s];
+    },
+    pixel: function (sx, sy) {     // 替换预览图上的像素
+      return readPx(S.resPv.data, sx, sy);
+    },
+    committedPixel: function (sx, sy) {   // 当前结果（未叠加待应用替换）的源图像素
+      var i = (clamp(sy, 0, S.h - 1) * S.w + clamp(sx, 0, S.w - 1)) * 4, d = S.work.data;
+      return [d[i], d[i + 1], d[i + 2], d[i + 3]];
+    },
+    displayPixel: function (sx, sy) {     // 屏幕画布上实际显示的像素
+      var px = Math.min(S.pw - 1, Math.floor(sx * S.pw / S.w)), py = Math.min(S.ph - 1, Math.floor(sy * S.ph / S.h));
+      return Array.prototype.slice.call(dctx.getImageData(px, py, 1, 1).data);
+    },
+    setTarget: function (hex) {
+      var c = rgbOf(hex);
+      if (!c) return false;
+      S.target = c;
+      afterColorChange();
+      return true;
+    },
+    setParam: function (key, value) { S[key] = value; updateModeUI(); renderPreview(); persist(); },
+    render: renderPreview
+  };
+  function readPx(d, sx, sy) {
+    var px = Math.min(S.pw - 1, Math.floor(sx * S.pw / S.w)), py = Math.min(S.ph - 1, Math.floor(sy * S.ph / S.h));
+    var i = (py * S.pw + px) * 4;
+    return [d[i], d[i + 1], d[i + 2], d[i + 3]];
+  }
+
+  /* ---------- 启动 ---------- */
+  restorePrefs();
+  updateColors();
+  updateModeUI();
+  updateButtons();
+  ro.observe(stage);
+})();
+</script>
+</body>
+</html>
