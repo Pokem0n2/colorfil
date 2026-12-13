@@ -62,9 +62,30 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    /** 打开系统选图器前屏幕的旋转状态：选图器多半只支持竖屏，返回后要按它转回去。 */
+    private int mRotBeforePick = -1;
+    private boolean mFixRotation = false;
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // 系统选图器通常只支持竖屏：从它返回后显示会停在竖屏，直到用户再转一次手机。
+        // 这里按打开选图器前的方向把显示转回去，短暂锁一下再放开，重新交给传感器。
+        if (mFixRotation) {
+            mFixRotation = false;
+            if (mRotBeforePick == android.view.Surface.ROTATION_90 || mRotBeforePick == android.view.Surface.ROTATION_270) {
+                setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            } else if (mRotBeforePick >= 0) {
+                setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+            }
+            webView.postDelayed(new RotationRelease(this), 800);
+        }
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (requestCode == FILE_REQ) {
+            mFixRotation = true;   // 随后的 onResume 按选图前的方向恢复显示
             Uri[] uris = null;
             if (resultCode == RESULT_OK && data != null) {
                 // 多选回传是 ClipData（getData() 为 null），单选走 getData()
@@ -204,6 +225,17 @@ public class MainActivity extends Activity {
     }
 
     /** Toast 须在 UI 线程显示。 */
+    /** 选图器返回后把方向锁放开，重新交给传感器（用户再转手机仍能自动旋转）。 */
+    static class RotationRelease implements Runnable {
+        private final Activity activity;
+        RotationRelease(Activity activity) { this.activity = activity; }
+        @Override
+        public void run() {
+            if (activity == null || activity.isFinishing()) return;
+            activity.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        }
+    }
+
     static class ToastRunner implements Runnable {
         private final Activity activity;
         private final String msg;
@@ -240,6 +272,7 @@ public class MainActivity extends Activity {
                     intent.putExtra(Intent.EXTRA_MIME_TYPES, mimes.toArray(new String[mimes.size()]));
                 }
                 intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
+                activity.mRotBeforePick = activity.getWindowManager().getDefaultDisplay().getRotation();
                 activity.startActivityForResult(intent, FILE_REQ);
                 return true;
             } catch (Exception e) {
