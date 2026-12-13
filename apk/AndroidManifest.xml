@@ -12,9 +12,11 @@
         android:allowBackup="false"
         android:hardwareAccelerated="true"
         android:theme="@android:style/Theme.Light.NoTitleBar">
+        <!-- 仅竖屏使用：系统选图器只支持竖屏，固定竖屏后选图前后显示方向一致 -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout|uiMode">
             <intent-filter>
