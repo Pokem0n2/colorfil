@@ -625,9 +625,11 @@ const hex = c => '#' + [c.r, c.g, c.b].map(v => (v < 16 ? '0' : '') + v.toString
   check('横屏：工具行 5 个控件全部完整可见、互不重叠', inside && !overlap,
     toolRects.map(r => r.id + '@' + Math.round(r.x) + ',' + Math.round(r.y) + ' ' + Math.round(r.width) + '×' + Math.round(r.height)).join('  '));
   check('横屏：「取色 / 移动」独占第一行（右侧面板顶部）', segBtn.y >= lay.panel.y - 0.5 && segBtn.y + segBtn.height <= lay.panel.y + 60, 'seg top=' + Math.round(segBtn.y) + ' 面板 top=' + Math.round(lay.panel.y));
-  check('横屏：加选 / 选区 / 原图 / 适应 四个按钮在同一行，整体位于「取色 / 移动」下方（适应不再被挤掉）',
-    four.every(r => Math.abs(r.y - addBtn.y) <= 0.5) && addBtn.y >= segBtn.y + segBtn.height && four[0].x < four[1].x && four[1].x < four[2].x && four[2].x < four[3].x,
-    '取色/移动 底=' + Math.round(segBtn.y + segBtn.height) + '  四按钮 top=' + Math.round(addBtn.y) + '  各 y=' + four.map(r => Math.round(r.y)).join(','));
+  check('横屏：加选 / 选区 / 原图 / 适应 四个按钮在同一行靠右，整体位于「取色 / 移动」下方（适应不再被挤掉）',
+    four.every(r => Math.abs(r.y - addBtn.y) <= 0.5) && addBtn.y >= segBtn.y + segBtn.height && four[0].x < four[1].x && four[1].x < four[2].x && four[2].x < four[3].x
+    && Math.abs(fitBtn.x + fitBtn.width - (lay.panel.x + lay.panel.width - 10)) <= 0.5,
+    '取色/移动 底=' + Math.round(segBtn.y + segBtn.height) + '  四按钮 top=' + Math.round(addBtn.y) + '  各 y=' + four.map(r => Math.round(r.y)).join(',')
+    + '  适应右缘=' + Math.round(fitBtn.x + fitBtn.width) + '（面板内容区右缘 ' + Math.round(lay.panel.x + lay.panel.width - 10) + '）');
   await page.click('#btnFit');   // 被裁掉时点不到
   check('横屏：「适应」可点', true);
   const hfL = await headerFits();

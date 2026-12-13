@@ -192,10 +192,10 @@
     #main { flex-direction: row; }
     #panel { flex: none; width: 300px; overflow-y: auto; border-top: none; border-left: 1px solid var(--border); }
     #picker { left: auto; width: 320px; border-radius: 14px 0 0 0; }
-    /* 面板只有 300px：「取色 / 移动」占一行，四个工具按钮单独一行紧贴其下——
+    /* 面板只有 300px：「取色 / 移动」占一行，四个工具按钮单独一行放其下方并靠右（与竖屏的分组靠右一致）——
        不拆的话组内换行会把「适应」一个挤到下一行 */
     #panel > .row:first-child { flex-wrap: wrap; }
-    #panel > .row:first-child .tgroup { flex: 1 1 100%; flex-wrap: nowrap; justify-content: flex-start; }
+    #panel > .row:first-child .tgroup { flex: 1 1 100%; flex-wrap: nowrap; }
     #svCv { height: 130px; }
   }
 </style>
@@ -279,7 +279,7 @@
 
 <script>
 "use strict";
-/* Colorfil v0.3.4 — 取色替换（离线单文件）
+/* Colorfil v0.3.5 — 取色替换（离线单文件）
    流程：吸管取样 → 按「色差」圈出选区（容差 / 羽化）→ 把选区里的颜色换成目标色，
    保留原有明暗与纹理 → 可多步「应用」叠加 → 导出 PNG。
    选错了图随时点顶栏「换图」（有已应用但没保存的修改时先确认）。
